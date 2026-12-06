@@ -4,7 +4,7 @@ name: Trusted PR Auto-Approve and Merge
 # other check on the commit has passed. Failing, missing or unfinished checks
 # leave the pull request open. Drafts and forks are ignored.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:

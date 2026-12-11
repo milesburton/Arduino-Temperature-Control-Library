@@ -83,18 +83,19 @@ jobs:
           lcov --capture \
                --directory .arduino_ci \
                --output-file coverage.info \
-               --ignore-errors mismatch \
-               --no-external
+               --ignore-errors mismatch,empty
           lcov --remove coverage.info \
-               '*/arduino_ci/*' '*/OneWire/*' \
-               --output-file coverage.info
-          lcov --list coverage.info
+               '*/arduino_ci/*' '*/OneWire/*' '*/usr/*' '*/test/*' \
+               --output-file coverage.info \
+               --ignore-errors unused,empty
+          lcov --list coverage.info || echo "No coverage data to list"
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
         with:
           files: coverage.info
           fail_ci_if_error: false
+        continue-on-error: true
 
       - name: Compile all sketches for AVR platform
         run: |

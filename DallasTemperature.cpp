@@ -179,11 +179,7 @@ bool DallasTemperature::isConnected(const uint8_t* deviceAddress, uint8_t* scrat
 bool DallasTemperature::readPowerSupply(const uint8_t* deviceAddress) {
     bool parasiteMode = false;
     _wire->reset();
-    if (deviceAddress == nullptr) {
-        _wire->skip();
-    } else {
-        _wire->select(deviceAddress);
-    }
+    dallas_detail::addressOrSkip(*_wire, deviceAddress);
     
     _wire->write(READPOWERSUPPLY);
     if (_wire->read_bit() == 0) {
@@ -252,12 +248,7 @@ bool DallasTemperature::recallScratchPadByIndex(uint8_t deviceIndex) {
 
 bool DallasTemperature::saveScratchPad(const uint8_t* deviceAddress) {
     if (_wire->reset() == 0) return false;
-    
-    if (deviceAddress == nullptr)
-        _wire->skip();
-    else
-        _wire->select(deviceAddress);
-    
+    dallas_detail::addressOrSkip(*_wire, deviceAddress);
     _wire->write(COPYSCRATCH, parasite);
 
     // Specification: NV Write Cycle Time is typically 2ms, max 10ms
@@ -272,12 +263,7 @@ bool DallasTemperature::saveScratchPad(const uint8_t* deviceAddress) {
 
 bool DallasTemperature::recallScratchPad(const uint8_t* deviceAddress) {
     if (_wire->reset() == 0) return false;
-    
-    if (deviceAddress == nullptr)
-        _wire->skip();
-    else
-        _wire->select(deviceAddress);
-    
+    dallas_detail::addressOrSkip(*_wire, deviceAddress);
     _wire->write(RECALLSCRATCH, parasite);
     
     // Specification: Strong pullup only needed when writing to EEPROM
@@ -569,6 +555,15 @@ private:
 };
 
 namespace dallas_detail {
+
+// Issue a OneWire SELECT for a known address, or SKIP ROM when addr is null
+// (broadcast to all devices on the bus).
+inline void addressOrSkip(OneWire& wire, const uint8_t* addr) {
+    if (addr == nullptr) wire.skip();
+    else                 wire.select(addr);
+}
+
+
 
 // Decode a raw scratchpad into the library's fixed-point temperature format
 // (1 LSB == 1/128 °C, i.e. the value returned by getTemp()).

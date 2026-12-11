@@ -1,7 +1,7 @@
 #ifndef DallasTemperature_h
 #define DallasTemperature_h
 
-#define DALLASTEMPLIBVERSION "4.0.6"
+#define DALLASTEMPLIBVERSION "4.1.0"
 
 // Configuration
 #ifndef REQUIRESNEW

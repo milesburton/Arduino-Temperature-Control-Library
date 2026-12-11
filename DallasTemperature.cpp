@@ -40,21 +40,149 @@ extern "C" {
 #define DSROM_FAMILY    0
 #define DSROM_CRC       7
 
+// ---------------------------------------------------------------------------
+// ScopedStrongPullup — RAII guard that drives a GPIO pin LOW on construction
+// and HIGH on destruction, providing the strong pull-up required during EEPROM
+// writes and parasite-power conversions.  The guard is a no-op when
+// useExternalPullup is false, so the two callers need no branch of their own.
+// ---------------------------------------------------------------------------
+class ScopedStrongPullup {
+public:
+    ScopedStrongPullup(bool enabled, uint8_t pin)
+        : _enabled(enabled), _pin(pin) {
+        if (_enabled) digitalWrite(_pin, LOW);
+    }
+    ~ScopedStrongPullup() {
+        if (_enabled) digitalWrite(_pin, HIGH);
+    }
+private:
+    bool    _enabled;
+    uint8_t _pin;
+    ScopedStrongPullup(const ScopedStrongPullup&);
+    ScopedStrongPullup& operator=(const ScopedStrongPullup&);
+};
+
+// ---------------------------------------------------------------------------
+// dallas_detail — internal helpers, not part of the public API.
+// ---------------------------------------------------------------------------
+namespace dallas_detail {
+
+// Issue a OneWire SELECT for a known address, or SKIP ROM when addr is null.
+inline void addressOrSkip(OneWire& wire, const uint8_t* addr) {
+    if (addr == nullptr) wire.skip();
+    else                 wire.select(addr);
+}
+
+// Per-family capability flags.
+enum FamilyTrait : uint8_t {
+    FT_KNOWN              = 0x01,
+    FT_HAS_CONFIG_REG     = 0x02,
+    FT_FIXED_9BIT_EXT     = 0x04, // 9-bit fixed resolution with COUNT_REMAIN extension (DS18S20)
+    FT_POR_DETECT         = 0x08, // power-on-reset and insufficient-power sentinel patterns
+    FT_MAX31850_CAPABLE   = 0x10, // may carry thermocouple data (DS1825/MAX31850)
+};
+
+inline uint8_t familyTraits(uint8_t family) {
+    switch (family) {
+        case DS18S20MODEL:  return FT_KNOWN | FT_FIXED_9BIT_EXT;
+        case DS18B20MODEL:  return FT_KNOWN | FT_HAS_CONFIG_REG | FT_POR_DETECT;
+        case DS1822MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG;
+        case DS1825MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG | FT_MAX31850_CAPABLE;
+        case DS28EA00MODEL: return FT_KNOWN | FT_HAS_CONFIG_REG;
+        default:            return 0;
+    }
+}
+
+inline bool romHasTrait(const uint8_t* rom, uint8_t trait) {
+    return (familyTraits(rom[0]) & trait) != 0;
+}
+
+// Read scratchpad, apply byte edits, write back only if changed.
+struct ScratchPadEdit { uint8_t offset; uint8_t value; };
+
+bool applyScratchPadEdits(DallasTemperature& dt,
+                          const uint8_t* rom,
+                          const ScratchPadEdit* edits,
+                          uint8_t count) {
+    uint8_t sp[9];
+    if (!dt.isConnected(rom, sp)) return false;
+    bool changed = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (sp[edits[i].offset] != edits[i].value) {
+            sp[edits[i].offset] = edits[i].value;
+            changed = true;
+        }
+    }
+    if (changed) dt.writeScratchPad(rom, sp);
+    return true;
+}
+
+// Decode a raw scratchpad into the library's fixed-point temperature format
+// (1 LSB == 1/128 °C).  Separated from calculateTemperature so host-side
+// tests can reach it directly without hardware.
+int32_t decodeTemperature(const uint8_t* rom, const uint8_t* sp) {
+    enum : uint8_t {
+        SP_TEMP_LSB      = 0,
+        SP_TEMP_MSB      = 1,
+        SP_HIGH_ALARM    = 2,
+        SP_CONFIGURATION = 4,
+        SP_COUNT_REMAIN  = 6,
+        SP_COUNT_PER_C   = 7,
+    };
+
+    bool isMax31850 = (rom[0] == DS1825MODEL) && (sp[SP_CONFIGURATION] & 0x80);
+
+    if (isMax31850) {
+        if (sp[SP_TEMP_LSB] & 0x01) {
+            if      (sp[SP_HIGH_ALARM] & 0x01) return DEVICE_FAULT_OPEN_RAW;
+            else if (sp[SP_HIGH_ALARM] & 0x02) return DEVICE_FAULT_SHORTGND_RAW;
+            else if (sp[SP_HIGH_ALARM] & 0x04) return DEVICE_FAULT_SHORTVDD_RAW;
+            else                               return DEVICE_DISCONNECTED_RAW;
+        }
+        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
+        return (((int32_t)sp[SP_TEMP_MSB]) << 11)
+             | (((int32_t)(sp[SP_TEMP_LSB] & 0xFC)) << 3)
+             | neg;
+    }
+
+    // DS18B20-only power conditions.
+    if (rom[0] == DS18B20MODEL) {
+        if (sp[0] == 0x50 && sp[1] == 0x05 && sp[6] == 0x0C)
+            return DEVICE_POWER_ON_RESET_RAW;
+        if (sp[0] == 0xFF && sp[1] == 0x07)
+            return DEVICE_INSUFFICIENT_POWER_RAW;
+    }
+
+    // Standard decode — widen through int32_t before shifting to avoid UB on
+    // AVR where int is 16 bits.
+    int32_t raw = (int32_t)(int16_t)((uint16_t)sp[SP_TEMP_MSB] << 8 | sp[SP_TEMP_LSB]);
+    int32_t fpTemperature = raw << 3;
+
+    // DS18S20 / DS1820 extended-resolution formula (Shatz/Cameron).
+    if (rom[0] == DS18S20MODEL && sp[SP_COUNT_PER_C] != 0) {
+        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
+        fpTemperature = (((fpTemperature & 0xfff0) << 3) - 32
+                        + (((int32_t)(sp[SP_COUNT_PER_C] - sp[SP_COUNT_REMAIN]) << 7)
+                           / sp[SP_COUNT_PER_C])) | neg;
+    }
+
+    return fpTemperature;
+}
+
+} // namespace dallas_detail
+
+int32_t DallasTemperature::calculateTemperature(const uint8_t* deviceAddress, uint8_t* scratchPad) {
+    return dallas_detail::decodeTemperature(deviceAddress, scratchPad);
+}
+
 DallasTemperature::DallasTemperature() {
-    _wire = nullptr;
-    devices = 0;
-    ds18Count = 0;
-    parasite = false;
-    bitResolution = 9;
-    waitForConversion = true;
-    checkForConversion = true;
-    autoSaveScratchPad = true;
     useExternalPullup = false;
 #if REQUIRESALARMS
     setAlarmHandler(NO_ALARM_HANDLER);
     alarmSearchJunction = -1;
     alarmSearchExhausted = 0;
 #endif
+    setOneWire(nullptr);
 }
 
 DallasTemperature::DallasTemperature(OneWire* _oneWire) : DallasTemperature() {
@@ -133,16 +261,7 @@ void DallasTemperature::deactivateExternalPullup() {
 }
 
 bool DallasTemperature::validFamily(const uint8_t* deviceAddress) {
-    switch (deviceAddress[0]) {
-        case DS18S20MODEL:
-        case DS18B20MODEL:
-        case DS1822MODEL:
-        case DS1825MODEL:
-        case DS28EA00MODEL:
-            return true;
-        default:
-            return false;
-    }
+    return dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_KNOWN);
 }
 
 bool DallasTemperature::validAddress(const uint8_t* deviceAddress) {
@@ -186,11 +305,7 @@ bool DallasTemperature::isConnected(const uint8_t* deviceAddress, uint8_t* scrat
 bool DallasTemperature::readPowerSupply(const uint8_t* deviceAddress) {
     bool parasiteMode = false;
     _wire->reset();
-    if (deviceAddress == nullptr) {
-        _wire->skip();
-    } else {
-        _wire->select(deviceAddress);
-    }
+    dallas_detail::addressOrSkip(*_wire, deviceAddress);
     
     _wire->write(READPOWERSUPPLY);
     if (_wire->read_bit() == 0) {
@@ -233,8 +348,8 @@ void DallasTemperature::writeScratchPad(const uint8_t* deviceAddress, const uint
     _wire->write(scratchPad[HIGH_ALARM_TEMP]); // high alarm temp
     _wire->write(scratchPad[LOW_ALARM_TEMP]); // low alarm temp
     
-    // DS1820 and DS18S20 have no configuration register
-    if (deviceAddress[0] != DS18S20MODEL) {
+    // DS18S20 has no configuration register
+    if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_HAS_CONFIG_REG)) {
         _wire->write(scratchPad[CONFIGURATION]);
     }
     
@@ -259,22 +374,14 @@ bool DallasTemperature::recallScratchPadByIndex(uint8_t deviceIndex) {
 
 bool DallasTemperature::saveScratchPad(const uint8_t* deviceAddress) {
     if (_wire->reset() == 0) return false;
-    
-    if (deviceAddress == nullptr)
-        _wire->skip();
-    else
-        _wire->select(deviceAddress);
-    
+    dallas_detail::addressOrSkip(*_wire, deviceAddress);
     _wire->write(COPYSCRATCH, parasite);
-    
+
     // Specification: NV Write Cycle Time is typically 2ms, max 10ms
-    // Waiting 20ms to allow for sensors that take longer in practice
-    if (!parasite) {
+    // Waiting 20ms to allow for sensors that take longer in practice.
+    {
+        ScopedStrongPullup pullup(parasite && useExternalPullup, pullupPin);
         delay(20);
-    } else {
-        activateExternalPullup();
-        delay(20);
-        deactivateExternalPullup();
     }
     
     return (_wire->reset() == 1);
@@ -282,12 +389,7 @@ bool DallasTemperature::saveScratchPad(const uint8_t* deviceAddress) {
 
 bool DallasTemperature::recallScratchPad(const uint8_t* deviceAddress) {
     if (_wire->reset() == 0) return false;
-    
-    if (deviceAddress == nullptr)
-        _wire->skip();
-    else
-        _wire->select(deviceAddress);
-    
+    dallas_detail::addressOrSkip(*_wire, deviceAddress);
     _wire->write(RECALLSCRATCH, parasite);
     
     // Specification: Strong pullup only needed when writing to EEPROM
@@ -346,7 +448,8 @@ void DallasTemperature::setResolution(uint8_t newResolution) {
         if (_wire->search(deviceAddress) && validAddress(deviceAddress)) {
             setResolution(deviceAddress, newResolution, true);
             // DS18S20 is fixed at 9-bit but needs the 12-bit conversion delay.
-            if (deviceAddress[0] == DS18S20MODEL) bitResolution = 12;
+            if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_FIXED_9BIT_EXT))
+                bitResolution = 12;
         }
     }
 }
@@ -354,28 +457,22 @@ void DallasTemperature::setResolution(uint8_t newResolution) {
 bool DallasTemperature::setResolution(const uint8_t* deviceAddress, uint8_t newResolution, bool skipGlobalBitResolutionCalculation) {
     bool success = false;
     
-    if (deviceAddress[0] == DS18S20MODEL) {
+    if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_FIXED_9BIT_EXT)) {
         success = true;
     } else {
         newResolution = constrain(newResolution, 9, 12);
         uint8_t newValue = 0;
         ScratchPad scratchPad;
         
-        if (isConnected(deviceAddress, scratchPad)) {
-            switch (newResolution) {
-                case 12: newValue = TEMP_12_BIT; break;
-                case 11: newValue = TEMP_11_BIT; break;
-                case 10: newValue = TEMP_10_BIT; break;
-                case 9:
-                default: newValue = TEMP_9_BIT; break;
-            }
-            
-            if (scratchPad[CONFIGURATION] != newValue) {
-                scratchPad[CONFIGURATION] = newValue;
-                writeScratchPad(deviceAddress, scratchPad);
-            }
-            success = true;
+        switch (newResolution) {
+            case 12: newValue = TEMP_12_BIT; break;
+            case 11: newValue = TEMP_11_BIT; break;
+            case 10: newValue = TEMP_10_BIT; break;
+            case 9:
+            default: newValue = TEMP_9_BIT; break;
         }
+        dallas_detail::ScratchPadEdit edit = { CONFIGURATION, newValue };
+        success = dallas_detail::applyScratchPadEdits(*this, deviceAddress, &edit, 1);
     }
     
     if (!skipGlobalBitResolutionCalculation && success) {
@@ -400,11 +497,12 @@ uint8_t DallasTemperature::getResolution() {
 }
 
 uint8_t DallasTemperature::getResolution(const uint8_t* deviceAddress) {
-    if (deviceAddress[0] == DS18S20MODEL) return 12;
-    
+    if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_FIXED_9BIT_EXT)) return 12;
+
     ScratchPad scratchPad;
     if (isConnected(deviceAddress, scratchPad)) {
-        if (deviceAddress[0] == DS1825MODEL && scratchPad[CONFIGURATION] & 0x80) {
+        if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_MAX31850_CAPABLE)
+                && (scratchPad[CONFIGURATION] & 0x80)) {
             return 12;
         }
         
@@ -538,9 +636,8 @@ void DallasTemperature::blockTillConversionComplete(uint8_t bitResolution, unsig
         }
     } else {
         unsigned long delayInMillis = millisToWaitForConversion(bitResolution);
-        activateExternalPullup();
+        ScopedStrongPullup pullup(useExternalPullup, pullupPin);
         delay(delayInMillis);
-        deactivateExternalPullup();
     }
 }
 
@@ -550,80 +647,6 @@ void DallasTemperature::blockTillConversionComplete(uint8_t bitResolution, reque
     }
 }
 
-int32_t DallasTemperature::calculateTemperature(const uint8_t* deviceAddress, uint8_t* scratchPad) {
-    int32_t fpTemperature = 0;
-
-    // looking thru the spec sheets of all supported devices, bit 15 is always the signing bit
-    int32_t neg = 0x0;
-    if (scratchPad[TEMP_MSB] & 0x80)
-        neg = 0xFFF80000;
-
-    // detect MAX31850
-    if (deviceAddress[0] == DS1825MODEL && scratchPad[CONFIGURATION] & 0x80) {
-        if (scratchPad[TEMP_LSB] & 1) { // Fault Detected
-            if (scratchPad[HIGH_ALARM_TEMP] & 1) {
-                return DEVICE_FAULT_OPEN_RAW;
-            } else if (scratchPad[HIGH_ALARM_TEMP] >> 1 & 1) {
-                return DEVICE_FAULT_SHORTGND_RAW;
-            } else if (scratchPad[HIGH_ALARM_TEMP] >> 2 & 1) {
-                return DEVICE_FAULT_SHORTVDD_RAW;
-            } else {
-                return DEVICE_DISCONNECTED_RAW;
-            }
-        }
-        // We must mask out bit 1 (reserved) and 0 (fault) on TEMP_LSB
-        fpTemperature = (((int32_t)scratchPad[TEMP_MSB]) << 11)
-                       | (((int32_t)scratchPad[TEMP_LSB] & 0xFC) << 3)
-                       | neg;
-    } else {
-        fpTemperature = (((int16_t)scratchPad[TEMP_MSB]) << 11)
-                       | (((int16_t)scratchPad[TEMP_LSB]) << 3)
-                       | neg;
-    }
-
-    // detect POR and insufficient power conditions
-    if (deviceAddress[DSROM_FAMILY] == DS18B20MODEL) {
-        if (scratchPad[0] == 0x50 && scratchPad[1] == 0x05 && scratchPad[6] == 0x0C) {
-            return DEVICE_POWER_ON_RESET_RAW;
-        } else if (scratchPad[0] == 0xFF && scratchPad[1] == 0x07) {
-            return DEVICE_INSUFFICIENT_POWER_RAW;
-        }
-    }
-
-  /*
-   DS1820 and DS18S20 have a 9-bit temperature register.
-
-   Resolutions greater than 9-bit can be calculated using the data from
-   the temperature, and COUNT REMAIN and COUNT PER °C registers in the
-   scratchpad.  The resolution of the calculation depends on the model.
-
-   While the COUNT PER °C register is hard-wired to 16 (10h) in a
-   DS18S20, it changes with temperature in DS1820.
-
-   After reading the scratchpad, the TEMP_READ value is obtained by
-   truncating the 0.5°C bit (bit 0) from the temperature data. The
-   extended resolution temperature can then be calculated using the
-   following equation:
-
-                                    COUNT_PER_C - COUNT_REMAIN
-   TEMPERATURE = TEMP_READ - 0.25 + --------------------------
-                                           COUNT_PER_C
-
-   Hagai Shatz simplified this to integer arithmetic for a 12 bits
-   value for a DS18S20, and James Cameron added legacy DS1820 support.
-
-   See - http://myarduinotoy.blogspot.co.uk/2013/02/12bit-result-from-ds18s20.html
-   */
-  
-  if ((deviceAddress[DSROM_FAMILY] == DS18S20MODEL) && (scratchPad[COUNT_PER_C] != 0)) {
-    fpTemperature = (((fpTemperature & 0xfff0) << 3) - 32
-                    + (((scratchPad[COUNT_PER_C] - scratchPad[COUNT_REMAIN]) << 7)
-                       / scratchPad[COUNT_PER_C])) | neg;
-  }
-
-    return fpTemperature;
-}
-
 #if REQUIRESALARMS
 
 void DallasTemperature::setAlarmHandler(const AlarmHandler* handler) {
@@ -631,27 +654,15 @@ void DallasTemperature::setAlarmHandler(const AlarmHandler* handler) {
 }
 
 void DallasTemperature::setHighAlarmTemp(const uint8_t* deviceAddress, int8_t celsius) {
-    // make sure the alarm temperature is within the device's range
-    if (celsius > 125) celsius = 125;
-    else if (celsius < -55) celsius = -55;
-
-    ScratchPad scratchPad;
-    if (isConnected(deviceAddress, scratchPad)) {
-        scratchPad[HIGH_ALARM_TEMP] = (uint8_t)celsius;
-        writeScratchPad(deviceAddress, scratchPad);
-    }
+    celsius = constrain(celsius, (int8_t)-55, (int8_t)125);
+    dallas_detail::ScratchPadEdit edit = { HIGH_ALARM_TEMP, (uint8_t)celsius };
+    dallas_detail::applyScratchPadEdits(*this, deviceAddress, &edit, 1);
 }
 
 void DallasTemperature::setLowAlarmTemp(const uint8_t* deviceAddress, int8_t celsius) {
-    // make sure the alarm temperature is within the device's range
-    if (celsius > 125) celsius = 125;
-    else if (celsius < -55) celsius = -55;
-
-    ScratchPad scratchPad;
-    if (isConnected(deviceAddress, scratchPad)) {
-        scratchPad[LOW_ALARM_TEMP] = (uint8_t)celsius;
-        writeScratchPad(deviceAddress, scratchPad);
-    }
+    celsius = constrain(celsius, (int8_t)-55, (int8_t)125);
+    dallas_detail::ScratchPadEdit edit = { LOW_ALARM_TEMP, (uint8_t)celsius };
+    dallas_detail::applyScratchPadEdits(*this, deviceAddress, &edit, 1);
 }
 
 int8_t DallasTemperature::getHighAlarmTemp(const uint8_t* deviceAddress) {
@@ -805,16 +816,11 @@ bool DallasTemperature::verifyDeviceCount(void) {
 }
 
 void DallasTemperature::setUserData(const uint8_t* deviceAddress, int16_t data) {
-    // return when stored value == new value
-    if (getUserData(deviceAddress) == data)
-        return;
-
-    ScratchPad scratchPad;
-    if (isConnected(deviceAddress, scratchPad)) {
-        scratchPad[HIGH_ALARM_TEMP] = data >> 8;
-        scratchPad[LOW_ALARM_TEMP] = data & 255;
-        writeScratchPad(deviceAddress, scratchPad);
-    }
+    dallas_detail::ScratchPadEdit edits[2] = {
+        { HIGH_ALARM_TEMP, (uint8_t)(data >> 8) },
+        { LOW_ALARM_TEMP,  (uint8_t)(data & 0xFF) }
+    };
+    dallas_detail::applyScratchPadEdits(*this, deviceAddress, edits, 2);
 }
 
 void DallasTemperature::setUserDataByIndex(uint8_t deviceIndex, int16_t data) {

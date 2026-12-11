@@ -13,3 +13,6 @@ unittest:
     - uno
   libraries:
     - "OneWire"
+  gcc:
+    flags:
+      - "--coverage"

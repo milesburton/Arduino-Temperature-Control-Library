@@ -1,4 +1,4 @@
-name: Arduino-Temperature-Control-Library Github Workflow
+name: Arduino CI
 
 on: [push, pull_request]
 
@@ -11,7 +11,7 @@ jobs:
       - name: Install AVR dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-avr avr-libc
+          sudo apt-get install -y gcc-avr avr-libc lcov
 
       - name: Create required directories
         run: |
@@ -77,6 +77,24 @@ jobs:
           # Run arduino_ci for unit tests only (skip example compilation)
           export ARDUINO_CI_SELECTED_BOARD="arduino:avr:uno"
           bundle exec arduino_ci.rb --skip-examples-compilation
+
+      - name: Collect coverage
+        run: |
+          lcov --capture \
+               --directory .arduino_ci \
+               --output-file coverage.info \
+               --ignore-errors mismatch \
+               --no-external
+          lcov --remove coverage.info \
+               '*/arduino_ci/*' '*/OneWire/*' \
+               --output-file coverage.info
+          lcov --list coverage.info
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          files: coverage.info
+          fail_ci_if_error: false
 
       - name: Compile all sketches for AVR platform
         run: |

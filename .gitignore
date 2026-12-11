@@ -14,3 +14,6 @@ build
 .settings
 .gradle
 .vscode
+.arduino_ci/
+.bundle/
+$GITHUB_WORKSPACE/

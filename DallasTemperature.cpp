@@ -260,6 +260,18 @@ bool DallasTemperature::saveScratchPad(const uint8_t* deviceAddress) {
     return (_wire->reset() == 1);
 }
 
+bool DallasTemperature::saveScratchPadByIndex(uint8_t deviceIndex) {
+    DeviceAddress deviceAddress;
+    if (!getAddress(deviceAddress, deviceIndex)) return false;
+    return saveScratchPad(deviceAddress);
+}
+
+bool DallasTemperature::recallScratchPadByIndex(uint8_t deviceIndex) {
+    DeviceAddress deviceAddress;
+    if (!getAddress(deviceAddress, deviceIndex)) return false;
+    return recallScratchPad(deviceAddress);
+}
+
 bool DallasTemperature::recallScratchPad(const uint8_t* deviceAddress) {
     if (_wire->reset() == 0) return false;
     
@@ -499,7 +511,11 @@ DallasTemperature::request_t DallasTemperature::requestTemperaturesByAddress(con
 
 DallasTemperature::request_t DallasTemperature::requestTemperaturesByIndex(uint8_t index) {
     DeviceAddress deviceAddress;
-    getAddress(deviceAddress, index);
+    if (!getAddress(deviceAddress, index)) {
+        request_t req = {};
+        req.result = false;
+        return req;
+    }
     return requestTemperaturesByAddress(deviceAddress);
 }
 

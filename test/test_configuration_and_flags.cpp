@@ -1,4 +1,4 @@
-//    FILE: unit_test_002.cpp
+//    FILE: test_configuration_and_flags.cpp
 //  AUTHOR: Miles Burton
 //    DATE: 2026-12-11
 // PURPOSE: Comprehensive unit tests for the Arduino-Temperature-Control-Library

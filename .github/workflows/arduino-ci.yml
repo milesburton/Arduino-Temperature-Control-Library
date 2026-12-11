@@ -90,12 +90,11 @@ jobs:
                --ignore-errors unused,empty
           lcov --list coverage.info || echo "No coverage data to list"
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v4
+      - name: Upload coverage to Coveralls
+        uses: coverallsapp/github-action@v2
         with:
-          files: coverage.info
-          fail_ci_if_error: false
-        continue-on-error: true
+          file: coverage.info
+          format: lcov
 
       - name: Compile all sketches for AVR platform
         run: |

@@ -41,20 +41,13 @@ extern "C" {
 #define DSROM_CRC       7
 
 DallasTemperature::DallasTemperature() {
-    _wire = nullptr;
-    devices = 0;
-    ds18Count = 0;
-    parasite = false;
-    bitResolution = 9;
-    waitForConversion = true;
-    checkForConversion = true;
-    autoSaveScratchPad = true;
     useExternalPullup = false;
 #if REQUIRESALARMS
     setAlarmHandler(NO_ALARM_HANDLER);
     alarmSearchJunction = -1;
     alarmSearchExhausted = 0;
 #endif
+    setOneWire(nullptr);
 }
 
 DallasTemperature::DallasTemperature(OneWire* _oneWire) : DallasTemperature() {

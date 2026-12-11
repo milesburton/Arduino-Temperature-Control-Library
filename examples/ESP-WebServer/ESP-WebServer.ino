@@ -308,7 +308,7 @@ void setup() {
   sensors.begin();
   sensors.setResolution(12);
 
-  numberOfDevices = min(sensors.getDeviceCount(), MAX_SENSORS);
+  numberOfDevices = min(sensors.getDeviceCount(), (uint8_t)MAX_SENSORS);
   for (int i = 0; i < numberOfDevices; i++) {
     sensors.getAddress(sensorAddresses[i], i);
   }

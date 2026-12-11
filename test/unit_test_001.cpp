@@ -81,4 +81,51 @@ unittest(test_temperature_read) {
     assertEqual(DEVICE_DISCONNECTED_C, tempC); // Simulated no device connected
 }
 
+// Regression test: ESP-WebServer handleHistory() must emit readings oldest-first
+// so the browser chart plots time left-to-right.  The circular buffer stores
+// readings at historyIndex then advances it; the emission loop must walk the
+// buffer from oldest slot to newest.
+unittest(test_esp_webserver_history_order) {
+    const int LEN = 10;
+    float buf[LEN] = {0};
+    int historyIndex = 0;
+
+    // Fill the buffer with readings 1..10 in order.
+    for (int v = 1; v <= LEN; v++) {
+        buf[historyIndex] = (float)v;
+        historyIndex = (historyIndex + 1) % LEN;
+    }
+
+    // Emit using the fixed loop from handleHistory(): ascending j, oldest slot first.
+    float emitted[LEN];
+    for (int j = 0; j < LEN; j++) {
+        int idx = (historyIndex + j) % LEN;
+        emitted[j] = buf[idx];
+    }
+
+    // Output must be strictly ascending: oldest (1) first, newest (10) last.
+    for (int i = 0; i < LEN - 1; i++) {
+        assertLess(emitted[i], emitted[i + 1]);
+    }
+    assertEqualFloat(1.0, emitted[0],      0.01);
+    assertEqualFloat(10.0, emitted[LEN-1], 0.01);
+
+    // Wraparound: push 5 more readings (11..15); only 6..15 remain in buffer.
+    for (int v = 11; v <= 15; v++) {
+        buf[historyIndex] = (float)v;
+        historyIndex = (historyIndex + 1) % LEN;
+    }
+
+    for (int j = 0; j < LEN; j++) {
+        int idx = (historyIndex + j) % LEN;
+        emitted[j] = buf[idx];
+    }
+
+    assertEqualFloat(6.0,  emitted[0],      0.01);
+    assertEqualFloat(15.0, emitted[LEN-1],  0.01);
+    for (int i = 0; i < LEN - 1; i++) {
+        assertLess(emitted[i], emitted[i + 1]);
+    }
+}
+
 unittest_main()

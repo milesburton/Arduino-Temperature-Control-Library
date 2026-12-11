@@ -5,7 +5,7 @@
 
 /*
   SETUP INSTRUCTIONS
-  
+
   1) Change WiFi SSID and Password:
       const char* ssid = "YourSSID";
       const char* password = "YourPassword";
@@ -17,38 +17,54 @@
       const int HISTORY_LENGTH = 360; // 1 hour at 10-second intervals
 */
 
-const char* ssid = "YourSSID";
+const char* ssid     = "YourSSID";
 const char* password = "YourPassword";
 
-const int oneWireBus = 4;
-const int MAX_SENSORS = 8;
-const int HISTORY_LENGTH = 360; 
+const int          oneWireBus     = 4;
+const int          MAX_SENSORS    = 8;
+const int          HISTORY_LENGTH = 360;
 const unsigned long READ_INTERVAL = 10000;
 
 DeviceAddress sensorAddresses[MAX_SENSORS];
-float tempHistory[MAX_SENSORS][HISTORY_LENGTH];
-int historyIndex = 0;
-int numberOfDevices = 0;
-unsigned long lastReadTime = 0;
+float         tempHistory[MAX_SENSORS][HISTORY_LENGTH];
+float         latestTemp[MAX_SENSORS];
+int           historyIndex   = 0;
+int           numberOfDevices = 0;
+unsigned long lastReadTime   = 0;
 
-OneWire oneWire(oneWireBus);
+OneWire           oneWire(oneWireBus);
 DallasTemperature sensors(&oneWire);
-ESP8266WebServer server(80);
+ESP8266WebServer  server(80);
 
-String getAddressString(DeviceAddress deviceAddress);
-void handleRoot();
-void handleSensorList();
-void handleTemperature();
-void handleHistory();
-void updateHistory();
+// ---------------------------------------------------------------------------
+
+String getAddressString(DeviceAddress addr) {
+  String s;
+  for (uint8_t i = 0; i < 8; i++) {
+    if (addr[i] < 16) s += '0';
+    s += String(addr[i], HEX);
+  }
+  return s;
+}
+
+void updateHistory() {
+  sensors.requestTemperatures();
+  for (int i = 0; i < numberOfDevices; i++) {
+    float c = sensors.getTempC(sensorAddresses[i]);
+    latestTemp[i]              = c;
+    tempHistory[i][historyIndex] = c;
+  }
+  historyIndex = (historyIndex + 1) % HISTORY_LENGTH;
+}
+
+// ---------------------------------------------------------------------------
 
 const char MAIN_page[] PROGMEM = R"=====(
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport"
-        content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Arduino Temperature Control Library - Sensor Data Graph</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1"></script>
   <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.1.2/dist/tailwind.min.css"
@@ -94,22 +110,6 @@ const char MAIN_page[] PROGMEM = R"=====(
       <div class="bg-white p-6 rounded-lg shadow">
         <div class="mb-4">
           <span class="font-semibold text-blue-500">GET</span>
-          <a href="/temperature" class="text-blue-500 hover:underline">/temperature</a>
-          <pre class="bg-gray-100 p-4 rounded mt-2">
-{
-  "sensors": [
-    {
-      "id": 0,
-      "address": "28FF457D1234AB12",
-      "celsius": 23.45,
-      "fahrenheit": 74.21
-    }
-  ]
-}
-          </pre>
-        </div>
-        <div class="mb-4">
-          <span class="font-semibold text-blue-500">GET</span>
           <a href="/sensors" class="text-blue-500 hover:underline">/sensors</a>
           <pre class="bg-gray-100 p-4 rounded mt-2">
 {
@@ -132,6 +132,8 @@ const char MAIN_page[] PROGMEM = R"=====(
     {
       "id": 0,
       "address": "28FF457D1234AB12",
+      "celsius": 23.45,
+      "fahrenheit": 74.21,
       "history": [23.45, 23.50, 23.48]
     }
   ]
@@ -155,7 +157,7 @@ const char MAIN_page[] PROGMEM = R"=====(
   <footer class="bg-gray-800 text-white p-4 mt-auto text-center">
     <p>&copy; 2025 Miles Burton. All Rights Reserved.</p>
     <p>
-      Licensed under the 
+      Licensed under the
       <a href="https://opensource.org/licenses/MIT" class="text-blue-400 hover:underline">
         MIT License
       </a>.
@@ -167,27 +169,31 @@ const char MAIN_page[] PROGMEM = R"=====(
       document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
       document.getElementById(name).classList.remove('hidden');
     };
-    const buildSensorsHTML = (sensors) => {
-      return sensors.map(s => {
-        const chartId = "chart-" + s.id;
-        return `
-          <div class="bg-white p-6 rounded-lg shadow mb-6">
-            <div class="text-lg font-semibold text-blue-500">
-              ${s.celsius.toFixed(2)}°C / ${s.fahrenheit.toFixed(2)}°F
-            </div>
-            <div class="text-sm text-gray-600 mt-2">
-              Sensor ID: ${s.id} (${s.address})
-            </div>
-            <div class="mt-4" style="height: 300px;">
-              <canvas id="${chartId}"></canvas>
-            </div>
+
+    const buildSensorsHTML = (sensors) =>
+      sensors.map(s => `
+        <div class="bg-white p-6 rounded-lg shadow mb-6">
+          <div class="text-lg font-semibold text-blue-500">
+            ${s.celsius.toFixed(2)}&deg;C / ${s.fahrenheit.toFixed(2)}&deg;F
           </div>
-        `;
-      }).join('');
-    };
-    const drawChart = (chartId, dataPoints) => {
+          <div class="text-sm text-gray-600 mt-2">
+            Sensor ID: ${s.id} (${s.address})
+          </div>
+          <div class="mt-4" style="height: 300px;">
+            <canvas id="chart-${s.id}"></canvas>
+          </div>
+        </div>
+      `).join('');
+
+    const drawChart = (chartId, history, intervalMs) => {
       const ctx = document.getElementById(chartId);
       if (!ctx) return;
+      const now = Date.now();
+      const total = history.length;
+      const dataPoints = history.map((v, i) => ({
+        x: now - (total - 1 - i) * intervalMs,
+        y: v
+      }));
       new Chart(ctx, {
         type: 'line',
         data: {
@@ -212,8 +218,7 @@ const char MAIN_page[] PROGMEM = R"=====(
               intersect: false,
               callbacks: {
                 label: (ctx) => {
-                  const t = ctx.parsed.x;
-                  const d = new Date(t);
+                  const d = new Date(ctx.parsed.x);
                   return `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(2)}°C at ${d.toLocaleTimeString()}`;
                 }
               }
@@ -230,38 +235,26 @@ const char MAIN_page[] PROGMEM = R"=====(
                 callback: (v) => new Date(v).toLocaleTimeString()
               }
             },
-            y: {
-              grid: { color: 'rgba(0,0,0,0.05)' }
-            }
+            y: { grid: { color: 'rgba(0,0,0,0.05)' } }
           }
         }
       });
     };
+
     const refreshData = async () => {
+      const sensorsDiv = document.getElementById('sensors');
       try {
-        const sensorsDiv = document.getElementById('sensors');
         sensorsDiv.innerHTML = '<div class="text-gray-600">Loading sensor data...</div>';
-        const td = await fetch('/temperature');
-        const tempData = await td.json();
-        const hd = await fetch('/history');
-        const historyData = await hd.json();
-        sensorsDiv.innerHTML = buildSensorsHTML(tempData.sensors);
-        tempData.sensors.forEach(s => {
-          const chartId = "chart-" + s.id;
-          const sensorHist = historyData.sensors.find(h => h.id === s.id);
-          if (!sensorHist) return;
-          const total = sensorHist.history.length;
-          const arr = sensorHist.history.map((v, i) => {
-            return { x: Date.now() - (total - 1 - i)*10000, y: v };
-          });
-          drawChart(chartId, arr);
-        });
-      } catch(e) {
+        const res = await fetch('/history');
+        const data = await res.json();
+        sensorsDiv.innerHTML = buildSensorsHTML(data.sensors);
+        data.sensors.forEach(s => drawChart('chart-' + s.id, s.history, data.interval_ms));
+      } catch (e) {
         console.error(e);
-        document.getElementById('sensors').innerHTML = 
-          '<div class="text-gray-600">Error loading data.</div>';
+        sensorsDiv.innerHTML = '<div class="text-gray-600">Error loading data.</div>';
       }
     };
+
     refreshData();
     setInterval(refreshData, 30000);
   </script>
@@ -269,38 +262,66 @@ const char MAIN_page[] PROGMEM = R"=====(
 </html>
 )=====";
 
+// ---------------------------------------------------------------------------
+
+void handleRoot() {
+  server.send(200, "text/html", MAIN_page);
+}
+
+void handleSensorList() {
+  String json = "{\"sensors\":[";
+  for (int i = 0; i < numberOfDevices; i++) {
+    if (i > 0) json += ',';
+    json += "{\"id\":" + String(i) + ",\"address\":\"" + getAddressString(sensorAddresses[i]) + "\"}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+void handleHistory() {
+  String json = "{\"interval_ms\":" + String(READ_INTERVAL) + ",\"sensors\":[";
+  for (int i = 0; i < numberOfDevices; i++) {
+    if (i > 0) json += ',';
+    float c = latestTemp[i];
+    float f = DallasTemperature::toFahrenheit(c);
+    json += "{\"id\":"      + String(i)
+          + ",\"address\":\"" + getAddressString(sensorAddresses[i]) + "\""
+          + ",\"celsius\":"   + String(c)
+          + ",\"fahrenheit\":" + String(f)
+          + ",\"history\":[";
+    for (int j = 0; j < HISTORY_LENGTH; j++) {
+      int idx = (historyIndex + j) % HISTORY_LENGTH;
+      if (j > 0) json += ',';
+      json += String(tempHistory[i][idx]);
+    }
+    json += "]}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+// ---------------------------------------------------------------------------
+
 void setup() {
   Serial.begin(115200);
-  Serial.println(WiFi.localIP());
+
   sensors.begin();
+  sensors.setResolution(12);
 
-  for (int i = 0; i < MAX_SENSORS; i++) {
-    for (int j = 0; j < HISTORY_LENGTH; j++) {
-      tempHistory[i][j] = 0;
-    }
-  }
-
-  numberOfDevices = sensors.getDeviceCount();
-  if (numberOfDevices > MAX_SENSORS) {
-    numberOfDevices = MAX_SENSORS;
-  }
-
+  numberOfDevices = min(sensors.getDeviceCount(), (uint8_t)MAX_SENSORS);
   for (int i = 0; i < numberOfDevices; i++) {
     sensors.getAddress(sensorAddresses[i], i);
   }
-
-  sensors.setResolution(12);
 
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
   }
+  Serial.println(WiFi.localIP());
 
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/temperature", HTTP_GET, handleTemperature);
-  server.on("/sensors", HTTP_GET, handleSensorList);
-  server.on("/history", HTTP_GET, handleHistory);
-
+  server.on("/",           HTTP_GET, handleRoot);
+  server.on("/sensors",    HTTP_GET, handleSensorList);
+  server.on("/history",    HTTP_GET, handleHistory);
   server.begin();
 }
 
@@ -311,66 +332,4 @@ void loop() {
     updateHistory();
     lastReadTime = t;
   }
-}
-
-void updateHistory() {
-  sensors.requestTemperatures();
-  for (int i = 0; i < numberOfDevices; i++) {
-    float tempC = sensors.getTempC(sensorAddresses[i]);
-    tempHistory[i][historyIndex] = tempC;
-  }
-  historyIndex = (historyIndex + 1) % HISTORY_LENGTH;
-}
-
-void handleRoot() {
-  server.send(200, "text/html", MAIN_page);
-}
-
-void handleSensorList() {
-  String json = "{\"sensors\":[";
-  for (int i = 0; i < numberOfDevices; i++) {
-    if (i > 0) json += ",";
-    json += "{\"id\":" + String(i) + ",\"address\":\"" + getAddressString(sensorAddresses[i]) + "\"}";
-  }
-  json += "]}";
-  server.send(200, "application/json", json);
-}
-
-void handleTemperature() {
-  sensors.requestTemperatures();
-  String json = "{\"sensors\":[";
-  for (int i = 0; i < numberOfDevices; i++) {
-    if (i > 0) json += ",";
-    float c = sensors.getTempC(sensorAddresses[i]);
-    float f = sensors.toFahrenheit(c);
-    json += "{\"id\":" + String(i) + ",\"address\":\"" + getAddressString(sensorAddresses[i]) + "\",";
-    json += "\"celsius\":" + String(c) + ",\"fahrenheit\":" + String(f) + "}";
-  }
-  json += "]}";
-  server.send(200, "application/json", json);
-}
-
-void handleHistory() {
-  String json = "{\"interval_ms\":" + String(READ_INTERVAL) + ",\"sensors\":[";
-  for (int i = 0; i < numberOfDevices; i++) {
-    if (i > 0) json += ",";
-    json += "{\"id\":" + String(i) + ",\"address\":\"" + getAddressString(sensorAddresses[i]) + "\",\"history\":[";
-    for (int j = 0; j < HISTORY_LENGTH; j++) {
-      int idx = (historyIndex - j + HISTORY_LENGTH) % HISTORY_LENGTH;
-      if (j > 0) json += ",";
-      json += String(tempHistory[i][idx]);
-    }
-    json += "]}";
-  }
-  json += "]}";
-  server.send(200, "application/json", json);
-}
-
-String getAddressString(DeviceAddress deviceAddress) {
-  String addr;
-  for (uint8_t i = 0; i < 8; i++) {
-    if (deviceAddress[i] < 16) addr += "0";
-    addr += String(deviceAddress[i], HEX);
-  }
-  return addr;
 }

@@ -40,6 +40,141 @@ extern "C" {
 #define DSROM_FAMILY    0
 #define DSROM_CRC       7
 
+// ---------------------------------------------------------------------------
+// ScopedStrongPullup — RAII guard that drives a GPIO pin LOW on construction
+// and HIGH on destruction, providing the strong pull-up required during EEPROM
+// writes and parasite-power conversions.  The guard is a no-op when
+// useExternalPullup is false, so the two callers need no branch of their own.
+// ---------------------------------------------------------------------------
+class ScopedStrongPullup {
+public:
+    ScopedStrongPullup(bool enabled, uint8_t pin)
+        : _enabled(enabled), _pin(pin) {
+        if (_enabled) digitalWrite(_pin, LOW);
+    }
+    ~ScopedStrongPullup() {
+        if (_enabled) digitalWrite(_pin, HIGH);
+    }
+private:
+    bool    _enabled;
+    uint8_t _pin;
+    ScopedStrongPullup(const ScopedStrongPullup&);
+    ScopedStrongPullup& operator=(const ScopedStrongPullup&);
+};
+
+// ---------------------------------------------------------------------------
+// dallas_detail — internal helpers, not part of the public API.
+// ---------------------------------------------------------------------------
+namespace dallas_detail {
+
+// Issue a OneWire SELECT for a known address, or SKIP ROM when addr is null.
+inline void addressOrSkip(OneWire& wire, const uint8_t* addr) {
+    if (addr == nullptr) wire.skip();
+    else                 wire.select(addr);
+}
+
+// Per-family capability flags.
+enum FamilyTrait : uint8_t {
+    FT_KNOWN              = 0x01,
+    FT_HAS_CONFIG_REG     = 0x02,
+    FT_FIXED_9BIT_EXT     = 0x04, // 9-bit fixed resolution with COUNT_REMAIN extension (DS18S20)
+    FT_POR_DETECT         = 0x08, // power-on-reset and insufficient-power sentinel patterns
+    FT_MAX31850_CAPABLE   = 0x10, // may carry thermocouple data (DS1825/MAX31850)
+};
+
+inline uint8_t familyTraits(uint8_t family) {
+    switch (family) {
+        case DS18S20MODEL:  return FT_KNOWN | FT_FIXED_9BIT_EXT;
+        case DS18B20MODEL:  return FT_KNOWN | FT_HAS_CONFIG_REG | FT_POR_DETECT;
+        case DS1822MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG;
+        case DS1825MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG | FT_MAX31850_CAPABLE;
+        case DS28EA00MODEL: return FT_KNOWN | FT_HAS_CONFIG_REG;
+        default:            return 0;
+    }
+}
+
+inline bool romHasTrait(const uint8_t* rom, uint8_t trait) {
+    return (familyTraits(rom[0]) & trait) != 0;
+}
+
+// Read scratchpad, apply byte edits, write back only if changed.
+struct ScratchPadEdit { uint8_t offset; uint8_t value; };
+
+bool applyScratchPadEdits(DallasTemperature& dt,
+                          const uint8_t* rom,
+                          const ScratchPadEdit* edits,
+                          uint8_t count) {
+    uint8_t sp[9];
+    if (!dt.isConnected(rom, sp)) return false;
+    bool changed = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (sp[edits[i].offset] != edits[i].value) {
+            sp[edits[i].offset] = edits[i].value;
+            changed = true;
+        }
+    }
+    if (changed) dt.writeScratchPad(rom, sp);
+    return true;
+}
+
+// Decode a raw scratchpad into the library's fixed-point temperature format
+// (1 LSB == 1/128 °C).  Separated from calculateTemperature so host-side
+// tests can reach it directly without hardware.
+int32_t decodeTemperature(const uint8_t* rom, const uint8_t* sp) {
+    enum : uint8_t {
+        SP_TEMP_LSB      = 0,
+        SP_TEMP_MSB      = 1,
+        SP_HIGH_ALARM    = 2,
+        SP_CONFIGURATION = 4,
+        SP_COUNT_REMAIN  = 6,
+        SP_COUNT_PER_C   = 7,
+    };
+
+    bool isMax31850 = (rom[0] == DS1825MODEL) && (sp[SP_CONFIGURATION] & 0x80);
+
+    if (isMax31850) {
+        if (sp[SP_TEMP_LSB] & 0x01) {
+            if      (sp[SP_HIGH_ALARM] & 0x01) return DEVICE_FAULT_OPEN_RAW;
+            else if (sp[SP_HIGH_ALARM] & 0x02) return DEVICE_FAULT_SHORTGND_RAW;
+            else if (sp[SP_HIGH_ALARM] & 0x04) return DEVICE_FAULT_SHORTVDD_RAW;
+            else                               return DEVICE_DISCONNECTED_RAW;
+        }
+        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
+        return (((int32_t)sp[SP_TEMP_MSB]) << 11)
+             | (((int32_t)(sp[SP_TEMP_LSB] & 0xFC)) << 3)
+             | neg;
+    }
+
+    // DS18B20-only power conditions.
+    if (rom[0] == DS18B20MODEL) {
+        if (sp[0] == 0x50 && sp[1] == 0x05 && sp[6] == 0x0C)
+            return DEVICE_POWER_ON_RESET_RAW;
+        if (sp[0] == 0xFF && sp[1] == 0x07)
+            return DEVICE_INSUFFICIENT_POWER_RAW;
+    }
+
+    // Standard decode — widen through int32_t before shifting to avoid UB on
+    // AVR where int is 16 bits.
+    int32_t raw = (int32_t)(int16_t)((uint16_t)sp[SP_TEMP_MSB] << 8 | sp[SP_TEMP_LSB]);
+    int32_t fpTemperature = raw << 3;
+
+    // DS18S20 / DS1820 extended-resolution formula (Shatz/Cameron).
+    if (rom[0] == DS18S20MODEL && sp[SP_COUNT_PER_C] != 0) {
+        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
+        fpTemperature = (((fpTemperature & 0xfff0) << 3) - 32
+                        + (((int32_t)(sp[SP_COUNT_PER_C] - sp[SP_COUNT_REMAIN]) << 7)
+                           / sp[SP_COUNT_PER_C])) | neg;
+    }
+
+    return fpTemperature;
+}
+
+} // namespace dallas_detail
+
+int32_t DallasTemperature::calculateTemperature(const uint8_t* deviceAddress, uint8_t* scratchPad) {
+    return dallas_detail::decodeTemperature(deviceAddress, scratchPad);
+}
+
 DallasTemperature::DallasTemperature() {
     useExternalPullup = false;
 #if REQUIRESALARMS
@@ -510,164 +645,6 @@ void DallasTemperature::blockTillConversionComplete(uint8_t bitResolution, reque
     if (req.result) {
         blockTillConversionComplete(bitResolution, req.timestamp);
     }
-}
-
-// ---------------------------------------------------------------------------
-// dallas_detail — internal helpers, not part of the public API.
-// Free functions so they need no access to private members and are easily
-// unit-testable on the host without spinning up a full DallasTemperature
-// instance.
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// ScopedStrongPullup — RAII guard that drives a GPIO pin LOW on construction
-// and HIGH on destruction, providing the strong pull-up required during EEPROM
-// writes and parasite-power conversions.  The guard is a no-op when
-// useExternalPullup is false, so the two callers need no branch of their own.
-// ---------------------------------------------------------------------------
-class ScopedStrongPullup {
-public:
-    ScopedStrongPullup(bool enabled, uint8_t pin)
-        : _enabled(enabled), _pin(pin) {
-        if (_enabled) digitalWrite(_pin, LOW);
-    }
-    ~ScopedStrongPullup() {
-        if (_enabled) digitalWrite(_pin, HIGH);
-    }
-private:
-    bool    _enabled;
-    uint8_t _pin;
-    // Non-copyable
-    ScopedStrongPullup(const ScopedStrongPullup&);
-    ScopedStrongPullup& operator=(const ScopedStrongPullup&);
-};
-
-namespace dallas_detail {
-
-// Issue a OneWire SELECT for a known address, or SKIP ROM when addr is null
-// (broadcast to all devices on the bus).
-inline void addressOrSkip(OneWire& wire, const uint8_t* addr) {
-    if (addr == nullptr) wire.skip();
-    else                 wire.select(addr);
-}
-
-// Per-family capability flags.
-enum FamilyTrait : uint8_t {
-    FT_KNOWN              = 0x01, // recognised family byte
-    FT_HAS_CONFIG_REG     = 0x02, // has a writable CONFIGURATION register
-    FT_FIXED_9BIT_EXT     = 0x04, // 9-bit fixed resolution with COUNT_REMAIN extension (DS18S20)
-    FT_POR_DETECT         = 0x08, // power-on-reset and insufficient-power sentinel patterns
-    FT_MAX31850_CAPABLE   = 0x10, // may carry thermocouple data (DS1825/MAX31850)
-};
-
-inline uint8_t familyTraits(uint8_t family) {
-    switch (family) {
-        case DS18S20MODEL:  return FT_KNOWN | FT_FIXED_9BIT_EXT;
-        case DS18B20MODEL:  return FT_KNOWN | FT_HAS_CONFIG_REG | FT_POR_DETECT;
-        case DS1822MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG;
-        case DS1825MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG | FT_MAX31850_CAPABLE;
-        case DS28EA00MODEL: return FT_KNOWN | FT_HAS_CONFIG_REG;
-        default:            return 0;
-    }
-}
-
-inline bool romHasTrait(const uint8_t* rom, uint8_t trait) {
-    return (familyTraits(rom[0]) & trait) != 0;
-}
-
-// Read scratchpad, apply one or more byte edits, write back — but only if any
-// byte actually changed (avoids unnecessary EEPROM wear).  Returns false when
-// the device is not connected.
-//
-// Takes a DallasTemperature reference so it can call the public
-// isConnected/writeScratchPad methods without needing friend access.
-struct ScratchPadEdit { uint8_t offset; uint8_t value; };
-
-bool applyScratchPadEdits(DallasTemperature& dt,
-                          const uint8_t* rom,
-                          const ScratchPadEdit* edits,
-                          uint8_t count) {
-    uint8_t sp[9];
-    if (!dt.isConnected(rom, sp)) return false;
-    bool changed = false;
-    for (uint8_t i = 0; i < count; i++) {
-        if (sp[edits[i].offset] != edits[i].value) {
-            sp[edits[i].offset] = edits[i].value;
-            changed = true;
-        }
-    }
-    if (changed) dt.writeScratchPad(rom, sp);
-    return true;
-}
-
-
-
-// Decode a raw scratchpad into the library's fixed-point temperature format
-// (1 LSB == 1/128 °C, i.e. the value returned by getTemp()).
-//
-// Separated from DallasTemperature::calculateTemperature so the host-side
-// unit tests can reach it directly and characterise every device family and
-// fault code without needing hardware.
-int32_t decodeTemperature(const uint8_t* rom, const uint8_t* sp) {
-    // Scratchpad byte indices (mirrors the #defines at the top of this file)
-    enum : uint8_t {
-        SP_TEMP_LSB    = 0,
-        SP_TEMP_MSB    = 1,
-        SP_HIGH_ALARM  = 2,
-        SP_CONFIGURATION = 4,
-        SP_COUNT_REMAIN  = 6,
-        SP_COUNT_PER_C   = 7,
-    };
-
-    // Detect MAX31850 (DS1825 family byte with the extended-data bit set).
-    bool isMax31850 = (rom[0] == DS1825MODEL) && (sp[SP_CONFIGURATION] & 0x80);
-
-    if (isMax31850) {
-        if (sp[SP_TEMP_LSB] & 0x01) {
-            // Fault bit set — decode the fault type from the STATUS byte.
-            if      (sp[SP_HIGH_ALARM] & 0x01) return DEVICE_FAULT_OPEN_RAW;
-            else if (sp[SP_HIGH_ALARM] & 0x02) return DEVICE_FAULT_SHORTGND_RAW;
-            else if (sp[SP_HIGH_ALARM] & 0x04) return DEVICE_FAULT_SHORTVDD_RAW;
-            else                               return DEVICE_DISCONNECTED_RAW;
-        }
-        // MAX31850: 14-bit value, bits 1 and 0 of LSB are reserved/fault.
-        // Widen through int32_t to avoid UB on AVR (where int is 16-bit).
-        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
-        return (((int32_t)sp[SP_TEMP_MSB]) << 11)
-             | (((int32_t)(sp[SP_TEMP_LSB] & 0xFC)) << 3)
-             | neg;
-    }
-
-    // DS18B20-only power conditions (POR and insufficient supply).
-    if (rom[0] == DS18B20MODEL) {
-        if (sp[0] == 0x50 && sp[1] == 0x05 && sp[6] == 0x0C)
-            return DEVICE_POWER_ON_RESET_RAW;
-        if (sp[0] == 0xFF && sp[1] == 0x07)
-            return DEVICE_INSUFFICIENT_POWER_RAW;
-    }
-
-    // Standard decode for DS18B20, DS1822, DS18S20, DS28EA00.
-    // Cast to int16_t first so the sign bit is preserved, then widen to
-    // int32_t before shifting — avoids undefined behaviour on AVR where
-    // int is 16 bits and shifting a negative int16_t by 11 would overflow.
-    int32_t raw = (int32_t)(int16_t)((uint16_t)sp[SP_TEMP_MSB] << 8 | sp[SP_TEMP_LSB]);
-    int32_t fpTemperature = raw << 3;
-
-    // DS18S20 / DS1820 extended-resolution formula (Shatz/Cameron).
-    // COUNT_PER_C == 0 means the register is not populated; skip the formula.
-    if (rom[0] == DS18S20MODEL && sp[SP_COUNT_PER_C] != 0) {
-        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
-        fpTemperature = (((fpTemperature & 0xfff0) << 3) - 32
-                        + (((int32_t)(sp[SP_COUNT_PER_C] - sp[SP_COUNT_REMAIN]) << 7)
-                           / sp[SP_COUNT_PER_C])) | neg;
-    }
-
-    return fpTemperature;
-}
-
-} // namespace dallas_detail
-
-int32_t DallasTemperature::calculateTemperature(const uint8_t* deviceAddress, uint8_t* scratchPad) {
-    return dallas_detail::decodeTemperature(deviceAddress, scratchPad);
 }
 
 #if REQUIRESALARMS

@@ -126,16 +126,7 @@ void DallasTemperature::deactivateExternalPullup() {
 }
 
 bool DallasTemperature::validFamily(const uint8_t* deviceAddress) {
-    switch (deviceAddress[0]) {
-        case DS18S20MODEL:
-        case DS18B20MODEL:
-        case DS1822MODEL:
-        case DS1825MODEL:
-        case DS28EA00MODEL:
-            return true;
-        default:
-            return false;
-    }
+    return dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_KNOWN);
 }
 
 bool DallasTemperature::validAddress(const uint8_t* deviceAddress) {
@@ -222,8 +213,8 @@ void DallasTemperature::writeScratchPad(const uint8_t* deviceAddress, const uint
     _wire->write(scratchPad[HIGH_ALARM_TEMP]); // high alarm temp
     _wire->write(scratchPad[LOW_ALARM_TEMP]); // low alarm temp
     
-    // DS1820 and DS18S20 have no configuration register
-    if (deviceAddress[0] != DS18S20MODEL) {
+    // DS18S20 has no configuration register
+    if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_HAS_CONFIG_REG)) {
         _wire->write(scratchPad[CONFIGURATION]);
     }
     
@@ -322,7 +313,8 @@ void DallasTemperature::setResolution(uint8_t newResolution) {
         if (_wire->search(deviceAddress) && validAddress(deviceAddress)) {
             setResolution(deviceAddress, newResolution, true);
             // DS18S20 is fixed at 9-bit but needs the 12-bit conversion delay.
-            if (deviceAddress[0] == DS18S20MODEL) bitResolution = 12;
+            if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_FIXED_9BIT_EXT))
+                bitResolution = 12;
         }
     }
 }
@@ -330,7 +322,7 @@ void DallasTemperature::setResolution(uint8_t newResolution) {
 bool DallasTemperature::setResolution(const uint8_t* deviceAddress, uint8_t newResolution, bool skipGlobalBitResolutionCalculation) {
     bool success = false;
     
-    if (deviceAddress[0] == DS18S20MODEL) {
+    if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_FIXED_9BIT_EXT)) {
         success = true;
     } else {
         newResolution = constrain(newResolution, 9, 12);
@@ -376,11 +368,12 @@ uint8_t DallasTemperature::getResolution() {
 }
 
 uint8_t DallasTemperature::getResolution(const uint8_t* deviceAddress) {
-    if (deviceAddress[0] == DS18S20MODEL) return 12;
-    
+    if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_FIXED_9BIT_EXT)) return 12;
+
     ScratchPad scratchPad;
     if (isConnected(deviceAddress, scratchPad)) {
-        if (deviceAddress[0] == DS1825MODEL && scratchPad[CONFIGURATION] & 0x80) {
+        if (dallas_detail::romHasTrait(deviceAddress, dallas_detail::FT_MAX31850_CAPABLE)
+                && (scratchPad[CONFIGURATION] & 0x80)) {
             return 12;
         }
         
@@ -561,6 +554,30 @@ namespace dallas_detail {
 inline void addressOrSkip(OneWire& wire, const uint8_t* addr) {
     if (addr == nullptr) wire.skip();
     else                 wire.select(addr);
+}
+
+// Per-family capability flags.
+enum FamilyTrait : uint8_t {
+    FT_KNOWN              = 0x01, // recognised family byte
+    FT_HAS_CONFIG_REG     = 0x02, // has a writable CONFIGURATION register
+    FT_FIXED_9BIT_EXT     = 0x04, // 9-bit fixed resolution with COUNT_REMAIN extension (DS18S20)
+    FT_POR_DETECT         = 0x08, // power-on-reset and insufficient-power sentinel patterns
+    FT_MAX31850_CAPABLE   = 0x10, // may carry thermocouple data (DS1825/MAX31850)
+};
+
+inline uint8_t familyTraits(uint8_t family) {
+    switch (family) {
+        case DS18S20MODEL:  return FT_KNOWN | FT_FIXED_9BIT_EXT;
+        case DS18B20MODEL:  return FT_KNOWN | FT_HAS_CONFIG_REG | FT_POR_DETECT;
+        case DS1822MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG;
+        case DS1825MODEL:   return FT_KNOWN | FT_HAS_CONFIG_REG | FT_MAX31850_CAPABLE;
+        case DS28EA00MODEL: return FT_KNOWN | FT_HAS_CONFIG_REG;
+        default:            return 0;
+    }
+}
+
+inline bool romHasTrait(const uint8_t* rom, uint8_t trait) {
+    return (familyTraits(rom[0]) & trait) != 0;
 }
 
 

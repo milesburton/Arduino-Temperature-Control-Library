@@ -550,78 +550,81 @@ void DallasTemperature::blockTillConversionComplete(uint8_t bitResolution, reque
     }
 }
 
-int32_t DallasTemperature::calculateTemperature(const uint8_t* deviceAddress, uint8_t* scratchPad) {
-    int32_t fpTemperature = 0;
+// ---------------------------------------------------------------------------
+// dallas_detail — internal helpers, not part of the public API.
+// Free functions so they need no access to private members and are easily
+// unit-testable on the host without spinning up a full DallasTemperature
+// instance.
+// ---------------------------------------------------------------------------
+namespace dallas_detail {
 
-    // looking thru the spec sheets of all supported devices, bit 15 is always the signing bit
-    int32_t neg = 0x0;
-    if (scratchPad[TEMP_MSB] & 0x80)
-        neg = 0xFFF80000;
+// Decode a raw scratchpad into the library's fixed-point temperature format
+// (1 LSB == 1/128 °C, i.e. the value returned by getTemp()).
+//
+// Separated from DallasTemperature::calculateTemperature so the host-side
+// unit tests can reach it directly and characterise every device family and
+// fault code without needing hardware.
+int32_t decodeTemperature(const uint8_t* rom, const uint8_t* sp) {
+    // Scratchpad byte indices (mirrors the #defines at the top of this file)
+    enum : uint8_t {
+        SP_TEMP_LSB    = 0,
+        SP_TEMP_MSB    = 1,
+        SP_HIGH_ALARM  = 2,
+        SP_CONFIGURATION = 4,
+        SP_COUNT_REMAIN  = 6,
+        SP_COUNT_PER_C   = 7,
+    };
 
-    // detect MAX31850
-    if (deviceAddress[0] == DS1825MODEL && scratchPad[CONFIGURATION] & 0x80) {
-        if (scratchPad[TEMP_LSB] & 1) { // Fault Detected
-            if (scratchPad[HIGH_ALARM_TEMP] & 1) {
-                return DEVICE_FAULT_OPEN_RAW;
-            } else if (scratchPad[HIGH_ALARM_TEMP] >> 1 & 1) {
-                return DEVICE_FAULT_SHORTGND_RAW;
-            } else if (scratchPad[HIGH_ALARM_TEMP] >> 2 & 1) {
-                return DEVICE_FAULT_SHORTVDD_RAW;
-            } else {
-                return DEVICE_DISCONNECTED_RAW;
-            }
+    // Detect MAX31850 (DS1825 family byte with the extended-data bit set).
+    bool isMax31850 = (rom[0] == DS1825MODEL) && (sp[SP_CONFIGURATION] & 0x80);
+
+    if (isMax31850) {
+        if (sp[SP_TEMP_LSB] & 0x01) {
+            // Fault bit set — decode the fault type from the STATUS byte.
+            if      (sp[SP_HIGH_ALARM] & 0x01) return DEVICE_FAULT_OPEN_RAW;
+            else if (sp[SP_HIGH_ALARM] & 0x02) return DEVICE_FAULT_SHORTGND_RAW;
+            else if (sp[SP_HIGH_ALARM] & 0x04) return DEVICE_FAULT_SHORTVDD_RAW;
+            else                               return DEVICE_DISCONNECTED_RAW;
         }
-        // We must mask out bit 1 (reserved) and 0 (fault) on TEMP_LSB
-        fpTemperature = (((int32_t)scratchPad[TEMP_MSB]) << 11)
-                       | (((int32_t)scratchPad[TEMP_LSB] & 0xFC) << 3)
-                       | neg;
-    } else {
-        fpTemperature = (((int16_t)scratchPad[TEMP_MSB]) << 11)
-                       | (((int16_t)scratchPad[TEMP_LSB]) << 3)
-                       | neg;
+        // MAX31850: 14-bit value, bits 1 and 0 of LSB are reserved/fault.
+        // Widen through int32_t to avoid UB on AVR (where int is 16-bit).
+        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
+        return (((int32_t)sp[SP_TEMP_MSB]) << 11)
+             | (((int32_t)(sp[SP_TEMP_LSB] & 0xFC)) << 3)
+             | neg;
     }
 
-    // detect POR and insufficient power conditions
-    if (deviceAddress[DSROM_FAMILY] == DS18B20MODEL) {
-        if (scratchPad[0] == 0x50 && scratchPad[1] == 0x05 && scratchPad[6] == 0x0C) {
+    // DS18B20-only power conditions (POR and insufficient supply).
+    if (rom[0] == DS18B20MODEL) {
+        if (sp[0] == 0x50 && sp[1] == 0x05 && sp[6] == 0x0C)
             return DEVICE_POWER_ON_RESET_RAW;
-        } else if (scratchPad[0] == 0xFF && scratchPad[1] == 0x07) {
+        if (sp[0] == 0xFF && sp[1] == 0x07)
             return DEVICE_INSUFFICIENT_POWER_RAW;
-        }
     }
 
-  /*
-   DS1820 and DS18S20 have a 9-bit temperature register.
+    // Standard decode for DS18B20, DS1822, DS18S20, DS28EA00.
+    // Cast to int16_t first so the sign bit is preserved, then widen to
+    // int32_t before shifting — avoids undefined behaviour on AVR where
+    // int is 16 bits and shifting a negative int16_t by 11 would overflow.
+    int32_t raw = (int32_t)(int16_t)((uint16_t)sp[SP_TEMP_MSB] << 8 | sp[SP_TEMP_LSB]);
+    int32_t fpTemperature = raw << 3;
 
-   Resolutions greater than 9-bit can be calculated using the data from
-   the temperature, and COUNT REMAIN and COUNT PER °C registers in the
-   scratchpad.  The resolution of the calculation depends on the model.
-
-   While the COUNT PER °C register is hard-wired to 16 (10h) in a
-   DS18S20, it changes with temperature in DS1820.
-
-   After reading the scratchpad, the TEMP_READ value is obtained by
-   truncating the 0.5°C bit (bit 0) from the temperature data. The
-   extended resolution temperature can then be calculated using the
-   following equation:
-
-                                    COUNT_PER_C - COUNT_REMAIN
-   TEMPERATURE = TEMP_READ - 0.25 + --------------------------
-                                           COUNT_PER_C
-
-   Hagai Shatz simplified this to integer arithmetic for a 12 bits
-   value for a DS18S20, and James Cameron added legacy DS1820 support.
-
-   See - http://myarduinotoy.blogspot.co.uk/2013/02/12bit-result-from-ds18s20.html
-   */
-  
-  if ((deviceAddress[DSROM_FAMILY] == DS18S20MODEL) && (scratchPad[COUNT_PER_C] != 0)) {
-    fpTemperature = (((fpTemperature & 0xfff0) << 3) - 32
-                    + (((scratchPad[COUNT_PER_C] - scratchPad[COUNT_REMAIN]) << 7)
-                       / scratchPad[COUNT_PER_C])) | neg;
-  }
+    // DS18S20 / DS1820 extended-resolution formula (Shatz/Cameron).
+    // COUNT_PER_C == 0 means the register is not populated; skip the formula.
+    if (rom[0] == DS18S20MODEL && sp[SP_COUNT_PER_C] != 0) {
+        int32_t neg = (sp[SP_TEMP_MSB] & 0x80) ? (int32_t)0xFFF80000 : 0;
+        fpTemperature = (((fpTemperature & 0xfff0) << 3) - 32
+                        + (((int32_t)(sp[SP_COUNT_PER_C] - sp[SP_COUNT_REMAIN]) << 7)
+                           / sp[SP_COUNT_PER_C])) | neg;
+    }
 
     return fpTemperature;
+}
+
+} // namespace dallas_detail
+
+int32_t DallasTemperature::calculateTemperature(const uint8_t* deviceAddress, uint8_t* scratchPad) {
+    return dallas_detail::decodeTemperature(deviceAddress, scratchPad);
 }
 
 #if REQUIRESALARMS

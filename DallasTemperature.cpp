@@ -329,21 +329,15 @@ bool DallasTemperature::setResolution(const uint8_t* deviceAddress, uint8_t newR
         uint8_t newValue = 0;
         ScratchPad scratchPad;
         
-        if (isConnected(deviceAddress, scratchPad)) {
-            switch (newResolution) {
-                case 12: newValue = TEMP_12_BIT; break;
-                case 11: newValue = TEMP_11_BIT; break;
-                case 10: newValue = TEMP_10_BIT; break;
-                case 9:
-                default: newValue = TEMP_9_BIT; break;
-            }
-            
-            if (scratchPad[CONFIGURATION] != newValue) {
-                scratchPad[CONFIGURATION] = newValue;
-                writeScratchPad(deviceAddress, scratchPad);
-            }
-            success = true;
+        switch (newResolution) {
+            case 12: newValue = TEMP_12_BIT; break;
+            case 11: newValue = TEMP_11_BIT; break;
+            case 10: newValue = TEMP_10_BIT; break;
+            case 9:
+            default: newValue = TEMP_9_BIT; break;
         }
+        dallas_detail::ScratchPadEdit edit = { CONFIGURATION, newValue };
+        success = dallas_detail::applyScratchPadEdits(*this, deviceAddress, &edit, 1);
     }
     
     if (!skipGlobalBitResolutionCalculation && success) {
@@ -580,6 +574,31 @@ inline bool romHasTrait(const uint8_t* rom, uint8_t trait) {
     return (familyTraits(rom[0]) & trait) != 0;
 }
 
+// Read scratchpad, apply one or more byte edits, write back — but only if any
+// byte actually changed (avoids unnecessary EEPROM wear).  Returns false when
+// the device is not connected.
+//
+// Takes a DallasTemperature reference so it can call the public
+// isConnected/writeScratchPad methods without needing friend access.
+struct ScratchPadEdit { uint8_t offset; uint8_t value; };
+
+bool applyScratchPadEdits(DallasTemperature& dt,
+                          const uint8_t* rom,
+                          const ScratchPadEdit* edits,
+                          uint8_t count) {
+    uint8_t sp[9];
+    if (!dt.isConnected(rom, sp)) return false;
+    bool changed = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (sp[edits[i].offset] != edits[i].value) {
+            sp[edits[i].offset] = edits[i].value;
+            changed = true;
+        }
+    }
+    if (changed) dt.writeScratchPad(rom, sp);
+    return true;
+}
+
 
 
 // Decode a raw scratchpad into the library's fixed-point temperature format
@@ -658,27 +677,15 @@ void DallasTemperature::setAlarmHandler(const AlarmHandler* handler) {
 }
 
 void DallasTemperature::setHighAlarmTemp(const uint8_t* deviceAddress, int8_t celsius) {
-    // make sure the alarm temperature is within the device's range
-    if (celsius > 125) celsius = 125;
-    else if (celsius < -55) celsius = -55;
-
-    ScratchPad scratchPad;
-    if (isConnected(deviceAddress, scratchPad)) {
-        scratchPad[HIGH_ALARM_TEMP] = (uint8_t)celsius;
-        writeScratchPad(deviceAddress, scratchPad);
-    }
+    celsius = constrain(celsius, (int8_t)-55, (int8_t)125);
+    dallas_detail::ScratchPadEdit edit = { HIGH_ALARM_TEMP, (uint8_t)celsius };
+    dallas_detail::applyScratchPadEdits(*this, deviceAddress, &edit, 1);
 }
 
 void DallasTemperature::setLowAlarmTemp(const uint8_t* deviceAddress, int8_t celsius) {
-    // make sure the alarm temperature is within the device's range
-    if (celsius > 125) celsius = 125;
-    else if (celsius < -55) celsius = -55;
-
-    ScratchPad scratchPad;
-    if (isConnected(deviceAddress, scratchPad)) {
-        scratchPad[LOW_ALARM_TEMP] = (uint8_t)celsius;
-        writeScratchPad(deviceAddress, scratchPad);
-    }
+    celsius = constrain(celsius, (int8_t)-55, (int8_t)125);
+    dallas_detail::ScratchPadEdit edit = { LOW_ALARM_TEMP, (uint8_t)celsius };
+    dallas_detail::applyScratchPadEdits(*this, deviceAddress, &edit, 1);
 }
 
 int8_t DallasTemperature::getHighAlarmTemp(const uint8_t* deviceAddress) {
@@ -832,16 +839,11 @@ bool DallasTemperature::verifyDeviceCount(void) {
 }
 
 void DallasTemperature::setUserData(const uint8_t* deviceAddress, int16_t data) {
-    // return when stored value == new value
-    if (getUserData(deviceAddress) == data)
-        return;
-
-    ScratchPad scratchPad;
-    if (isConnected(deviceAddress, scratchPad)) {
-        scratchPad[HIGH_ALARM_TEMP] = data >> 8;
-        scratchPad[LOW_ALARM_TEMP] = data & 255;
-        writeScratchPad(deviceAddress, scratchPad);
-    }
+    dallas_detail::ScratchPadEdit edits[2] = {
+        { HIGH_ALARM_TEMP, (uint8_t)(data >> 8) },
+        { LOW_ALARM_TEMP,  (uint8_t)(data & 0xFF) }
+    };
+    dallas_detail::applyScratchPadEdits(*this, deviceAddress, edits, 2);
 }
 
 void DallasTemperature::setUserDataByIndex(uint8_t deviceIndex, int16_t data) {

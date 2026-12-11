@@ -259,15 +259,12 @@ bool DallasTemperature::saveScratchPad(const uint8_t* deviceAddress) {
         _wire->select(deviceAddress);
     
     _wire->write(COPYSCRATCH, parasite);
-    
+
     // Specification: NV Write Cycle Time is typically 2ms, max 10ms
-    // Waiting 20ms to allow for sensors that take longer in practice
-    if (!parasite) {
+    // Waiting 20ms to allow for sensors that take longer in practice.
+    {
+        ScopedStrongPullup pullup(parasite && useExternalPullup, pullupPin);
         delay(20);
-    } else {
-        activateExternalPullup();
-        delay(20);
-        deactivateExternalPullup();
     }
     
     return (_wire->reset() == 1);
@@ -531,9 +528,8 @@ void DallasTemperature::blockTillConversionComplete(uint8_t bitResolution, unsig
         }
     } else {
         unsigned long delayInMillis = millisToWaitForConversion(bitResolution);
-        activateExternalPullup();
+        ScopedStrongPullup pullup(useExternalPullup, pullupPin);
         delay(delayInMillis);
-        deactivateExternalPullup();
     }
 }
 
@@ -549,6 +545,29 @@ void DallasTemperature::blockTillConversionComplete(uint8_t bitResolution, reque
 // unit-testable on the host without spinning up a full DallasTemperature
 // instance.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// ScopedStrongPullup — RAII guard that drives a GPIO pin LOW on construction
+// and HIGH on destruction, providing the strong pull-up required during EEPROM
+// writes and parasite-power conversions.  The guard is a no-op when
+// useExternalPullup is false, so the two callers need no branch of their own.
+// ---------------------------------------------------------------------------
+class ScopedStrongPullup {
+public:
+    ScopedStrongPullup(bool enabled, uint8_t pin)
+        : _enabled(enabled), _pin(pin) {
+        if (_enabled) digitalWrite(_pin, LOW);
+    }
+    ~ScopedStrongPullup() {
+        if (_enabled) digitalWrite(_pin, HIGH);
+    }
+private:
+    bool    _enabled;
+    uint8_t _pin;
+    // Non-copyable
+    ScopedStrongPullup(const ScopedStrongPullup&);
+    ScopedStrongPullup& operator=(const ScopedStrongPullup&);
+};
+
 namespace dallas_detail {
 
 // Decode a raw scratchpad into the library's fixed-point temperature format

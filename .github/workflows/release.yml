@@ -1,0 +1,75 @@
+name: Release
+
+# Automatic releases. Run ./bump-version.sh <x.y.z> and push to master;
+# once CI is green on that commit this workflow creates a GitHub Release
+# tagged v<version>. If the tag already exists nothing happens, so ordinary
+# pushes to master never release by accident.
+
+on:
+  workflow_run:
+    workflows: ["Arduino-Temperature-Control-Library Github Workflow"]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Read version
+        id: v
+        run: |
+          version=$(grep -m1 '^version=' library.properties | cut -d= -f2)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version"    >> "$GITHUB_OUTPUT"
+
+      - name: Check tag does not already exist
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — skipping"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify all version files agree
+        if: steps.check.outputs.needed == 'true'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          json_ver=$(python3 -c "import json,sys; print(json.load(open('library.json'))['version'])")
+          h_ver=$(grep -oP '(?<=DALLASTEMPLIBVERSION ")[\d.]+' DallasTemperature.h)
+          if [[ "$json_ver" != "$VERSION" || "$h_ver" != "$VERSION" ]]; then
+            echo "Version mismatch:" >&2
+            echo "  library.properties: $VERSION" >&2
+            echo "  library.json:       $json_ver" >&2
+            echo "  DallasTemperature.h: $h_ver" >&2
+            exit 1
+          fi
+
+      - name: Create GitHub Release
+        if: steps.check.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag=false

@@ -1,5 +1,18 @@
 # .arduino-ci.yml
 
+platforms:
+  uno:
+    board: arduino:avr:uno
+    package: arduino:avr
+    gcc:
+      defines:
+        - __AVR__
+        - __AVR_ATmega328P__
+        - ARDUINO_ARCH_AVR
+        - ARDUINO_AVR_UNO
+      flags:
+        - "--coverage"
+
 # Compilation settings
 compile:
   platforms:
@@ -13,6 +26,3 @@ unittest:
     - uno
   libraries:
     - "OneWire"
-  gcc:
-    flags:
-      - "--coverage"

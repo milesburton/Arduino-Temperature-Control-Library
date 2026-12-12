@@ -104,6 +104,7 @@ export default defineConfig({
 				{ label: 'Examples', slug: 'examples' },
 				{ label: 'Advanced', slug: 'advanced' },
 				{ label: 'Troubleshooting', slug: 'troubleshooting' },
+				{ label: 'Contributing & Testing', slug: 'contributing' },
 			],
 		}),
 	],

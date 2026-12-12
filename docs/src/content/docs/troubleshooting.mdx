@@ -139,3 +139,145 @@ These are boolean macros that must be defined before including the library:
 
 Do not define them without a value (`#define REQUIRESALARMS` without `false`/`true`) — the
 library tests them with `#if REQUIRESALARMS` which treats an empty define as `1` (true).
+
+---
+
+## Sensor returns −250 °C on every read (`DEVICE_INSUFFICIENT_POWER_C`)
+
+The DS18B20 sets an internal flag when it detects the supply voltage is too low during a
+conversion. The library maps this to `DEVICE_INSUFFICIENT_POWER_RAW` (−32000).
+
+**Minimum supply:** 3.0 V (absolute minimum from the DS18B20 datasheet; 3.3 V or 5 V recommended).
+
+**Common causes:**
+
+1. **Voltage drop on a long cable** — the VDD wire has series resistance. Under the conversion
+   current spike (up to 1.5 mA) the voltage at the sensor drops below the minimum. Add a
+   100 nF–1 µF decoupling capacitor between VDD and GND close to the sensor.
+2. **USB-powered 3.3 V rail** — many USB regulators droop under load. Measure the rail with an
+   oscilloscope or a fast multimeter during a conversion cycle.
+3. **Parasitic power on a long bus** — the internal storage capacitor in parasitic mode cannot
+   sustain 1.5 mA for 750 ms on a cable with significant capacitance. Switch to external power.
+4. **Regulator output tolerance** — LDOs rated "3.3 V" can output as low as 3.0 V at their
+   minimum guaranteed point. Check the regulator datasheet.
+
+---
+
+## Intermittent −254/−253/−252 °C readings (MAX31850 fault codes)
+
+These sentinel values (`DEVICE_FAULT_OPEN`, `DEVICE_FAULT_SHORTGND`, `DEVICE_FAULT_SHORTVDD`)
+are reported only by the **MAX31850/MAX31851** thermocouple interface, not by the DS18B20.
+
+| Sentinel | Meaning |
+|:---------|:--------|
+| `DEVICE_FAULT_OPEN_C` (−254 °C) | Thermocouple wire is open (broken or disconnected) |
+| `DEVICE_FAULT_SHORTGND_C` (−253 °C) | Thermocouple shorted to ground |
+| `DEVICE_FAULT_SHORTVDD_C` (−252 °C) | Thermocouple shorted to VDD |
+
+**Fix:** check the thermocouple connection. These faults are detected by the MAX31850 itself and
+reported as a fault register — they are hardware faults, not library issues.
+
+---
+
+## Sensor locks up the bus — all other sensors stop responding
+
+One faulty or incorrectly wired sensor can hold the data line low, preventing all bus communication.
+
+**Isolate the fault:**
+
+1. Disconnect sensors one at a time and retry `begin()` after each removal.
+2. Check VDD on the suspect sensor — a short from VDD to DQ pulls the line low continuously.
+3. Verify the pull-up is connected to the **supply** rail, not to GND.
+
+---
+
+## Multiple sensors return identical temperatures
+
+This usually means only one sensor is actually responding, and `getTempCByIndex()` for index > 0
+is returning `DEVICE_DISCONNECTED_C` which you are not checking.
+
+**Check:**
+
+```cpp
+for (uint8_t i = 0; i < sensors.getDeviceCount(); i++) {
+    float t = sensors.getTempCByIndex(i);
+    if (t == DEVICE_DISCONNECTED_C) {
+        Serial.printf("Sensor %d: NOT CONNECTED\n", i);
+    } else {
+        Serial.printf("Sensor %d: %.2f °C\n", i, t);
+    }
+}
+```
+
+Also check that each sensor has its own unique 64-bit ROM address — two sensors with the same
+address (a manufacturing defect, rare but possible) will cause incorrect reads. Use
+`getAddress()` to print all ROM addresses and verify they differ.
+
+---
+
+## Sensor reads correctly once then returns stale data
+
+`requestTemperatures()` must be called before each read. The library does not cache or
+automatically re-trigger conversions.
+
+```cpp
+void loop() {
+    sensors.requestTemperatures();   // must be here, not just in setup()
+    float t = sensors.getTempCByIndex(0);
+    Serial.println(t);
+    delay(1000);
+}
+```
+
+If you are using non-blocking mode (`setWaitForConversion(false)`), ensure at least
+`millisToWaitForConversion()` milliseconds elapse before reading:
+
+```cpp
+sensors.setWaitForConversion(false);
+sensors.requestTemperatures();
+delay(sensors.millisToWaitForConversion());   // or use a non-blocking timer
+float t = sensors.getTempCByIndex(0);
+```
+
+---
+
+## Conversion time longer than expected
+
+The library uses the **highest resolution** found across all sensors on the bus as the global
+conversion wait time. If one sensor is set to 12-bit (750 ms) and the rest to 9-bit (94 ms), all
+calls to `requestTemperatures()` will wait 750 ms.
+
+```cpp
+// Check the global resolution the library is waiting for:
+Serial.printf("Global resolution: %d-bit (%u ms)\n",
+    sensors.getResolution(),
+    sensors.millisToWaitForConversion());
+```
+
+Set all sensors to the same resolution, or use per-sensor requests with
+`requestTemperaturesByAddress()`:
+
+```cpp
+auto req = sensors.requestTemperaturesByAddress(addr);
+sensors.blockTillConversionComplete(sensors.getResolution(addr), req);
+float t = sensors.getTempC(addr);
+```
+
+---
+
+## Hot-plug: new sensor not detected after `begin()`
+
+`begin()` only runs once. Use `verifyDeviceCount()` in `loop()` to detect newly connected sensors:
+
+```cpp
+void loop() {
+    if (sensors.verifyDeviceCount()) {
+        Serial.println("Device count changed — re-scanned");
+    }
+    sensors.requestTemperatures();
+    // …
+}
+```
+
+`verifyDeviceCount()` triggers a fresh bus scan and calls `begin()` internally if the count has
+increased. It is cheaper than calling `begin()` unconditionally every loop.

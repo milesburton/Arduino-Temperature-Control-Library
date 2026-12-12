@@ -1,0 +1,156 @@
+---
+title: Contributing & Testing
+description: How to run the test suite, contribute fixes, and understand the CI pipeline for the DallasTemperature library.
+---
+
+Contributions are welcome. This page explains how to run the tests locally, what the CI pipeline
+checks, and the conventions to follow when opening a pull request.
+
+---
+
+## Prerequisites
+
+- **Ruby ≥ 3.0** with Bundler (for arduino-ci)
+- **g++** with C++11 support (for mock-hardware tests)
+- **lcov** (for coverage reporting, optional locally)
+- Arduino CLI (for sketch-compilation checks, optional locally)
+
+Install Ruby dependencies:
+
+```bash
+bundle install
+```
+
+---
+
+## Running the unit tests
+
+The main test suite runs via [arduino-ci](https://github.com/Arduino-CI/arduino_ci):
+
+```bash
+bundle exec arduino_ci.rb --skip-examples-compilation
+```
+
+This compiles and runs every `*.cpp` file in `test/` **except** `test_mock_hardware.cpp` (which
+requires a separate step — see below). Tests are written using `ArduinoUnitTests.h` and report
+results in TAP format.
+
+### Test files
+
+| File | What it covers |
+|:-----|:---------------|
+| `test/TestDallasTemperature.cpp` | Original integration-style tests |
+| `test/unit_test_001.cpp` | Unit tests for core temperature-reading paths |
+| `test/test_comprehensive.cpp` | `validFamily`, sentinel values, flag constants, unit conversions |
+| `test/test_decode_temperature.cpp` | `dallas_detail::decodeTemperature` for all device families and edge cases |
+| `test/test_bugs_and_coverage.cpp` | Regression tests for the four bugs fixed in v4.1.0 |
+| `test/test_external_prs.cpp` | Tests for community-reported edge cases |
+| `test/test_mock_hardware.cpp` | Hardware-dependent paths covered via MockOneWire (see below) |
+
+---
+
+## Running the mock-hardware tests
+
+`test_mock_hardware.cpp` uses a scriptable `MockOneWire` (defined in `test/mock_onewire_impl.h`)
+that shadows the real `OneWire` library. It is compiled separately because the shadow header must
+appear first in the include path:
+
+```bash
+CI_CPP=$(ruby -e "puts Gem.find_latest_files('arduino_ci').first.sub('/lib/arduino_ci.rb','/cpp')")
+
+g++ -std=c++0x \
+    -I test/mock_includes \
+    -I "$CI_CPP/arduino" \
+    -I "$CI_CPP/unittest" \
+    -I . \
+    -DARDUINO=100 -DREQUIRESALARMS -DREQUIRESNEW \
+    -D__AVR__ -D__AVR_ATmega328P__ \
+    -fpermissive \
+    -o /tmp/test_mock_hardware \
+    test/test_mock_hardware.cpp \
+    "$CI_CPP/arduino/Arduino.cpp" \
+    "$CI_CPP/arduino/Godmode.cpp" \
+    "$CI_CPP/unittest/ArduinoUnitTests.cpp" \
+    "$CI_CPP/arduino/stdlib.cpp" \
+    DallasTemperature.cpp
+
+/tmp/test_mock_hardware
+```
+
+All 103 tests should report `ok`.
+
+### MockOneWire capabilities
+
+`test/mock_onewire_impl.h` lets tests script the hardware bus without physical sensors:
+
+```cpp
+MockOneWire wire;
+wire.addDevice(addr, scratchPad);          // register a fake sensor
+wire.setReadBitReturn(1);                  // read_bit() always returns 1
+wire.setReadBitSequence(seq, len);         // scripted sequence (last value repeats)
+wire.setResetReturn(0);                    // simulate no-presence-pulse
+wire.enableAlarmSearch(0x01);             // arm alarm-search simulation for device 0
+wire.setClockAdvanceOnReadBitZero(        // advance millis() during busy-wait loops
+    &GODMODE()->micros, 25000UL);
+```
+
+The alarm-search simulation implements the full 1-Wire bit-pair protocol, so tests can verify
+`alarmSearch()` and `processAlarms()` without hardware.
+
+---
+
+## CI pipeline
+
+Every push and pull request runs these checks:
+
+| Workflow | What it does |
+|:---------|:-------------|
+| **Arduino CI** | arduino-ci unit tests + mock-hardware tests + sketch compilation (AVR + ESP8266) + lcov coverage upload to Coveralls |
+| **Arduino Lint** | `arduino-lint` in strict mode (checks library structure, `library.properties`, `library.json`) |
+| **JSON check** | Validates `library.json` is well-formed |
+| **Docs** | Builds the Astro Starlight site; deploys to GitHub Pages on merge to `master` |
+| **Release** | Creates a GitHub release when a version bump lands on `master` and the version is consistent across `library.properties`, `library.json`, and `DallasTemperature.h` |
+
+Pull requests from the repository owner and Dependabot are auto-approved and squash-merged once
+all checks pass.
+
+---
+
+## Branching and pull requests
+
+- Target `master` for all changes.
+- One logical change per PR. Bug fixes and new tests in the same PR are fine; unrelated refactors
+  should be separate.
+- Include a test for every bug fix. The existing test files show the pattern — add a new
+  `unittest(name) { … }` block and `assertTrue` / `assertEqual` / `assertEqualFloat` assertions.
+- Run the full test suite locally before pushing.
+
+---
+
+## Versioning
+
+The library follows [Semantic Versioning](https://semver.org). The version must be kept consistent
+across three places; the release workflow validates this and will not create a release if they
+differ:
+
+- `library.properties` — `version=X.Y.Z`
+- `library.json` — `"version": "X.Y.Z"`
+- `DallasTemperature.h` — `#define DALLASTEMPLIBVERSION "X.Y.Z"`
+
+Use `bump-version.sh` to update all three at once:
+
+```bash
+./bump-version.sh 4.2.0
+```
+
+---
+
+## Code conventions
+
+- C++11 or earlier — the library targets AVR (C++11 subset) as well as modern platforms.
+- No dynamic allocation in the hot path. `operator new` / `delete` overloads are conditionally
+  compiled behind `#if REQUIRESNEW`.
+- Alarm support is conditionally compiled behind `#if REQUIRESALARMS`. Keep new alarm-related code
+  inside that guard.
+- Keep `DallasTemperature.h` as the single public header; internal helpers live in the
+  `dallas_detail` namespace in `DallasTemperature.cpp`.

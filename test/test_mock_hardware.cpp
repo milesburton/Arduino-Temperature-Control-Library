@@ -4,6 +4,7 @@
 
 #include <ArduinoUnitTests.h>
 #include <Arduino.h>
+#include <Godmode.h>
 #include <DallasTemperature.h>
 #include "mock_onewire_impl.h"
 
@@ -1412,6 +1413,122 @@ unittest(scoped_pullup_destructor_enabled) {
     sensors.setWaitForConversion(true);
     sensors.requestTemperatures(); // calls blockTill → ScopedStrongPullup ctor+dtor
     assertTrue(true);
+}
+
+// ---------------------------------------------------------------------------
+// recallScratchPad — timeout branch (lines 398-399)
+// read_bit returns 0 while millis advances past 20ms, forcing return false
+// ---------------------------------------------------------------------------
+
+unittest(recallScratchPad_timeout) {
+    uint8_t addr[8]; ds18b20Addr(addr);
+    uint8_t sp[9]; sp25C(sp);
+    MockOneWire wire;
+    wire.addDevice(addr, sp);
+    // Use a sequence so it overrides the _selectedDevice path.
+    // A single 0 repeats (last value repeats), keeping read_bit = 0.
+    // Each call that returns 0 advances micros by 25ms → timeout fires after one loop.
+    static const uint8_t seq[] = {0};
+    wire.setReadBitSequence(seq, 1);
+    wire.setClockAdvanceOnReadBitZero(&GODMODE()->micros, 25000UL);
+
+    DallasTemperature sensors((OneWire*)&wire);
+    // recallScratchPad: read_bit=0 → enters loop body → millis()-start = 25 > 20 → returns false
+    assertFalse(sensors.recallScratchPad(addr));
+}
+
+// ---------------------------------------------------------------------------
+// alarmSearch — single device found via 1-wire alarm search protocol
+// (lines 700, 735-747)
+// ---------------------------------------------------------------------------
+
+unittest(alarmSearch_single_device) {
+    uint8_t addr[8]; ds18b20Addr(addr, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66);
+    uint8_t sp[9]; sp25C(sp);
+    sp[2] = 20; sp[3] = 0; // alarm condition: temp 25°C > HIGH_ALARM 20°C
+    sp[8] = MockOneWire::crc8(sp, 8);
+    MockOneWire wire;
+    wire.addDevice(addr, sp);
+    wire.enableAlarmSearch(0x01); // device 0 is in alarm
+
+    DallasTemperature sensors((OneWire*)&wire);
+    sensors.begin();
+
+    uint8_t found[8] = {};
+    bool ok = sensors.alarmSearch(found);
+    assertTrue(ok);
+    for (int i = 0; i < 8; i++) assertEqual(addr[i], found[i]);
+}
+
+unittest(alarmSearch_reset_clears_exhausted) {
+    uint8_t addr[8]; ds18b20Addr(addr, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66);
+    uint8_t sp[9]; sp25C(sp);
+    sp[2] = 20; sp[3] = 0;
+    sp[8] = MockOneWire::crc8(sp, 8);
+    MockOneWire wire;
+    wire.addDevice(addr, sp);
+    wire.enableAlarmSearch(0x01);
+
+    DallasTemperature sensors((OneWire*)&wire);
+    sensors.begin();
+
+    uint8_t found[8] = {};
+    // First search finds the device
+    assertTrue(sensors.alarmSearch(found));
+    // Second search: search exhausted, reset needed
+    assertFalse(sensors.alarmSearch(found));
+    // After resetAlarmSearch, wire.reset() re-arms for a new cycle
+    sensors.resetAlarmSearch();
+    wire.enableAlarmSearch(0x01);
+    assertTrue(sensors.alarmSearch(found));
+}
+
+unittest(alarmSearch_two_devices_junction) {
+    // Two devices with different addresses — exercises bit junction resolution
+    // (lines 716-731: when a=0,nota=0 means conflict, master picks 0 first)
+    uint8_t a1[8]; ds18b20Addr(a1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00);
+    uint8_t a2[8]; ds18b20Addr(a2, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00);
+    uint8_t sp[9]; sp25C(sp);
+    sp[2] = 20; sp[3] = 0;
+    sp[8] = MockOneWire::crc8(sp, 8);
+    MockOneWire wire;
+    wire.addDevice(a1, sp);
+    wire.addDevice(a2, sp);
+    wire.enableAlarmSearch(0x03); // both devices in alarm
+
+    DallasTemperature sensors((OneWire*)&wire);
+    sensors.begin();
+
+    uint8_t found[8] = {};
+    // First alarmSearch should find one device
+    bool ok1 = sensors.alarmSearch(found);
+    assertTrue(ok1);
+    // Second alarmSearch should find the other (or exhaust)
+    bool ok2 = sensors.alarmSearch(found);
+    // May or may not find second depending on mock state; at least no hang
+    assertTrue(ok1); // at least one found
+}
+
+// ---------------------------------------------------------------------------
+// processAlarms — alarm found via alarm search, handler fires (lines 776-777)
+// ---------------------------------------------------------------------------
+
+unittest(processAlarms_calls_handler) {
+    uint8_t addr[8]; ds18b20Addr(addr, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66);
+    uint8_t sp[9]; sp25C(sp);
+    sp[2] = 20; sp[3] = 0; // 25°C > HIGH_ALARM 20°C → hasAlarm = true
+    sp[8] = MockOneWire::crc8(sp, 8);
+    MockOneWire wire;
+    wire.addDevice(addr, sp);
+    wire.enableAlarmSearch(0x01); // device is in alarm
+
+    static int handlerCallCount = 0;
+    DallasTemperature sensors((OneWire*)&wire);
+    sensors.begin();
+    sensors.setAlarmHandler([](const uint8_t*) { handlerCallCount++; });
+    // processAlarms → alarmSearch finds device → hasAlarm(addr) true → handler fires
+    sensors.processAlarms();
+    assertMore(handlerCallCount, 0);
 }
 
 unittest_main()

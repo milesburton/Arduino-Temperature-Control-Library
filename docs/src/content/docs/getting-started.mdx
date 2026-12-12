@@ -1,0 +1,82 @@
+---
+title: Getting Started
+description: Install the DallasTemperature library and read your first DS18B20 sensor on an ESP32.
+---
+
+import ds18b20Esp32 from '../../assets/ds18b20-esp32.svg';
+
+## Installation
+
+### Arduino IDE Library Manager (recommended)
+
+1. Open Arduino IDE.
+2. Go to **Tools > Manage Libraries…**
+3. Search for **DallasTemperature**.
+4. Click **Install**.
+5. Repeat the search for **OneWire** (by Paul Stoffregen) and install it too.
+
+### PlatformIO
+
+```ini
+lib_deps =
+    milesburton/DallasTemperature @ ^3.11.0
+    paulstoffregen/OneWire @ ^2.3.8
+```
+
+### Manual
+
+Download the latest release from [GitHub releases](https://github.com/milesburton/Arduino-Temperature-Control-Library/releases),
+then in Arduino IDE go to **Sketch > Include Library > Add .ZIP Library…** and select the downloaded file.
+Repeat for the OneWire library.
+
+## Hardware wiring (ESP32)
+
+Connect a DS18B20 to your ESP32 DevKit as shown below. The data line (DQ) requires a pull-up
+resistor to the supply rail.
+
+<img src={ds18b20Esp32.src} alt="ESP32 to DS18B20 wiring diagram" />
+
+**Key points for ESP32:**
+
+- Use the **3.3 V** rail (not 5 V) — the ESP32 is not 5 V tolerant on its GPIO pins.
+- A **4.7 kΩ** pull-up works for short buses (under ~1 m) at 3.3 V. For longer runs, drop to **2.2 kΩ**.
+- **GPIO4** is a safe default. Avoid GPIO0, GPIO2, and GPIO15 — these are bootstrapping pins that
+  affect boot mode if pulled high or low unexpectedly.
+
+See the [full ESP32 wiring guide](/Arduino-Temperature-Control-Library/wiring/esp32/) for parasitic power, multiple sensors, and pinout details.
+
+## Quick start sketch
+
+```cpp
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+#define ONE_WIRE_BUS 4   // GPIO4 on ESP32
+
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+
+void setup() {
+  Serial.begin(115200);
+  sensors.begin();
+  Serial.printf("Found %d sensor(s)\n", sensors.getDeviceCount());
+}
+
+void loop() {
+  sensors.requestTemperatures();
+  float tempC = sensors.getTempCByIndex(0);
+
+  if (tempC == DEVICE_DISCONNECTED_C) {
+    Serial.println("Error: sensor not found");
+  } else {
+    Serial.printf("Temperature: %.2f °C  /  %.2f °F\n", tempC, DallasTemperature::toFahrenheit(tempC));
+  }
+
+  delay(1000);
+}
+```
+
+`requestTemperatures()` triggers a conversion on all sensors on the bus. With the default 12-bit
+resolution the conversion takes up to 750 ms; the library blocks for that time when
+`waitForConversion` is enabled (the default). See [Async mode](/Arduino-Temperature-Control-Library/advanced/#async-non-blocking-mode) if
+you need non-blocking reads.

@@ -1,0 +1,145 @@
+---
+title: Advanced Usage
+description: Multiple sensors, async mode, parasitic power, resolution tuning, and code-size optimisation.
+---
+
+## Multiple sensors on one bus
+
+Every DS18B20 has a unique 64-bit ROM address. The library discovers all sensors at `begin()` and
+lets you address them by index or directly by address.
+
+```cpp
+uint8_t deviceCount = sensors.getDeviceCount();
+Serial.printf("%d sensor(s) found\n", deviceCount);
+
+DeviceAddress addr;
+for (uint8_t i = 0; i < deviceCount; i++) {
+  if (sensors.getAddress(addr, i)) {
+    sensors.requestTemperaturesByAddress(addr);
+    Serial.printf("Sensor %d: %.2f °C\n", i, sensors.getTempC(addr));
+  }
+}
+```
+
+**Use address-based reads in production.** Index order is not guaranteed to be stable if sensors
+are added or removed. Store the addresses you care about and use `getTempC(address)`.
+
+---
+
+## Async (non-blocking) mode
+
+By default `requestTemperatures()` blocks for up to 750 ms (at 12-bit resolution) waiting for
+conversion to complete. Disable blocking when you need to run other code during that window.
+
+```cpp
+void setup() {
+  sensors.begin();
+  sensors.setWaitForConversion(false);   // return immediately
+}
+
+unsigned long conversionStarted = 0;
+
+void loop() {
+  if (millis() - conversionStarted >= sensors.millisToWaitForConversion()) {
+    float tempC = sensors.getTempCByIndex(0);
+    Serial.printf("%.2f °C\n", tempC);
+
+    sensors.requestTemperatures();       // kick off the next conversion
+    conversionStarted = millis();
+  }
+
+  // other work here — not blocked
+}
+```
+
+Alternatively, poll `isConversionComplete()`:
+
+```cpp
+sensors.requestTemperatures();
+while (!sensors.isConversionComplete()) {
+  // yield to RTOS task, blink LED, etc.
+}
+float tempC = sensors.getTempCByIndex(0);
+```
+
+---
+
+## Resolution vs conversion time
+
+Lower resolution means faster conversion and lower precision.
+
+| Resolution | Conversion time | Step size |
+|:----------:|:---------------:|:---------:|
+| 9-bit | 94 ms | 0.5 °C |
+| 10-bit | 188 ms | 0.25 °C |
+| 11-bit | 375 ms | 0.125 °C |
+| 12-bit | 750 ms | 0.0625 °C |
+
+```cpp
+sensors.setResolution(10);   // trade precision for speed
+```
+
+The global resolution is the lowest resolution found across all sensors on the bus.
+
+---
+
+## Parasitic power mode
+
+Parasitic power lets the DS18B20 run from the data line alone, drawing energy stored in an internal
+capacitor during idle periods. Only two wires are needed: GND and DQ.
+
+**Wiring:** connect VDD to GND (or leave it open). Connect DQ to your GPIO with a pull-up to 3V3.
+
+```cpp
+sensors.begin();
+if (sensors.isParasitePowerMode()) {
+  Serial.println("Parasitic power detected");
+}
+```
+
+:::caution
+Parasitic power is unreliable on buses longer than ~1 m or with more than 2–3 sensors. Conversion
+can fail silently if the capacitor drains before it completes. Use external power where possible.
+:::
+
+---
+
+## Alarm thresholds
+
+The DS18B20 stores an 8-bit high and low alarm value in non-volatile EEPROM. After each conversion
+you can scan the bus for sensors in alarm:
+
+```cpp
+sensors.setHighAlarmTemp(addr, 30);    // alarm above 30 °C
+sensors.setLowAlarmTemp(addr,   5);    // alarm below 5 °C
+sensors.saveScratchPad(addr);          // persist to EEPROM
+
+void myAlarmHandler(const uint8_t* address) {
+  Serial.println("Alarm triggered!");
+}
+
+// In loop():
+sensors.requestTemperatures();
+sensors.processAlarms(myAlarmHandler);
+```
+
+---
+
+## Code-size optimisation
+
+If your sketch is tight on flash, comment out features you do not need at the top of
+`DallasTemperature.h` before building:
+
+```cpp
+// Exclude heap allocation (new/delete) — saves ~200 bytes
+#define REQUIRESNEW
+
+// Exclude alarm support — saves ~400 bytes
+// (also disables processAlarms, hasAlarm, setHighAlarmTemp, setLowAlarmTemp)
+// #define REQUIRESALARMS
+```
+
+:::note
+`REQUIRESALARMS` is defined **to include** alarm support (counterintuitive naming). Comment it out
+to exclude alarms.
+:::

@@ -13,6 +13,10 @@
 
 A robust and feature-complete Arduino library for Maxim Temperature Integrated Circuits.
 
+## Documentation
+
+Full documentation, wiring guides, and API reference:
+**https://milesburton.github.io/Arduino-Temperature-Control-Library/**
 
 ## Supported Devices
 

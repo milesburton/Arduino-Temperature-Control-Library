@@ -1,0 +1,166 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+:root {
+	--ml-bg: #f8fafc;
+	--ml-bg-raised: #eef2f7;
+	--ml-bg-card: #ffffff;
+	--ml-text: #0f172a;
+	--ml-text-muted: #475569;
+	--ml-text-dim: #64748b;
+	--ml-accent: #0284c7;
+	--ml-accent-strong: #0369a1;
+	--ml-accent-light: rgba(2, 132, 199, 0.1);
+	--ml-border: rgba(15, 23, 42, 0.1);
+	--ml-border-strong: rgba(15, 23, 42, 0.18);
+	--ml-gradient-tint-rgb: 79, 70, 229;
+	--ml-gradient-tint-opacity: 0.15;
+	--ml-card-radius: 14px;
+
+	--sl-font: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+	--sl-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+	--sl-color-accent: var(--ml-accent-strong);
+	--sl-color-accent-high: #075985;
+	--sl-color-white: var(--ml-text);
+	--sl-color-gray-1: #1e293b;
+	--sl-color-gray-2: #334155;
+	--sl-color-gray-3: #64748b;
+	--sl-color-gray-4: #94a3b8;
+	--sl-color-gray-5: #cbd5e1;
+	--sl-color-gray-6: #e2e8f0;
+	--sl-color-black: #ffffff;
+
+	--sl-color-bg: var(--ml-bg);
+	--sl-color-bg-nav: rgba(255, 255, 255, 0.6);
+	--sl-color-bg-sidebar: transparent;
+	--sl-color-hairline: var(--ml-border);
+	--sl-color-hairline-light: var(--ml-border);
+	--sl-color-hairline-shade: var(--ml-border);
+}
+
+:root[data-theme='dark'] {
+	--ml-bg: #05070d;
+	--ml-bg-raised: #0b1120;
+	--ml-bg-card: #0f172a;
+	--ml-text: #e2e8f0;
+	--ml-text-muted: #94a3b8;
+	--ml-text-dim: #64748b;
+	--ml-accent: #38bdf8;
+	--ml-accent-strong: #7dd3fc;
+	--ml-accent-light: rgba(56, 189, 248, 0.1);
+	--ml-border: rgba(148, 163, 184, 0.16);
+	--ml-border-strong: rgba(148, 163, 184, 0.32);
+	--ml-gradient-tint-rgb: 124, 58, 237;
+	--ml-gradient-tint-opacity: 0.08;
+
+	--sl-color-accent: var(--ml-accent-strong);
+	--sl-color-accent-high: #bae6fd;
+	--sl-color-white: var(--ml-text);
+	--sl-color-gray-1: #e6e9f2;
+	--sl-color-gray-2: #c7ceE0;
+	--sl-color-gray-3: #a9b2c8;
+	--sl-color-gray-4: #6b7591;
+	--sl-color-gray-5: #3a4460;
+	--sl-color-gray-6: #232a41;
+	--sl-color-black: #05070d;
+
+	--sl-color-bg: var(--ml-bg);
+	--sl-color-bg-nav: rgba(5, 7, 13, 0.6);
+}
+
+body {
+	background: linear-gradient(135deg, rgba(var(--ml-gradient-tint-rgb), var(--ml-gradient-tint-opacity)) 0%, var(--ml-bg) 60%);
+	background-attachment: fixed;
+	color: var(--ml-text);
+}
+
+.content-panel h1,
+.sl-markdown-content h1 {
+	font-weight: 700;
+	letter-spacing: -0.02em;
+	font-size: 2.5rem;
+}
+
+.sl-markdown-content h2 {
+	font-weight: 700;
+	letter-spacing: -0.01em;
+	border-bottom: 1px solid var(--ml-border);
+	padding-bottom: 0.4em;
+}
+
+.sl-markdown-content h3 {
+	font-weight: 600;
+}
+
+.site-title {
+	font-weight: 700;
+}
+
+.sl-markdown-content .sl-anchor-link,
+starlight-tabs,
+.sl-markdown-content table,
+.sl-markdown-content pre,
+.sl-markdown-content > :is(.starlight-aside) {
+	border-radius: var(--ml-card-radius);
+}
+
+.sl-markdown-content > .starlight-aside {
+	border: 1px solid var(--ml-border);
+	border-left-width: 4px;
+	box-shadow: none;
+	background: color-mix(in srgb, var(--ml-accent-light) 60%, transparent);
+}
+
+.sl-markdown-content table {
+	border: 1px solid var(--ml-border);
+	overflow: hidden;
+}
+
+.sl-markdown-content th {
+	background: var(--ml-accent-light);
+	font-size: 0.75rem;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--ml-text-muted);
+	font-weight: 600;
+}
+
+.sl-markdown-content code {
+	border-radius: 5px;
+	border: 1px solid var(--ml-border);
+	background: var(--ml-accent-light);
+}
+
+.sidebar-pane {
+	background: transparent;
+	border-inline-end: 1px solid var(--ml-border);
+}
+
+.sidebar-pane a[aria-current='page'] {
+	background-color: var(--ml-accent-light);
+	color: var(--ml-accent);
+	font-weight: 600;
+	border-radius: 8px;
+}
+
+header.header {
+	background: var(--sl-color-bg-nav);
+	backdrop-filter: blur(10px);
+	border-bottom: 1px solid var(--ml-border);
+	box-shadow: none;
+}
+
+a {
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.15em;
+}
+
+/* Diagrams: cap width and centre, let them breathe */
+.sl-markdown-content img[src$=".svg"] {
+	max-width: 560px;
+	width: 100%;
+	display: block;
+	margin: 1.5rem auto;
+	border-radius: var(--ml-card-radius);
+	border: 1px solid var(--ml-border);
+}

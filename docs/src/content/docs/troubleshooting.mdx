@@ -1,0 +1,141 @@
+---
+title: Troubleshooting
+description: Common problems with DS18B20 and DallasTemperature and how to fix them.
+---
+
+## Sensor not found — `getDeviceCount()` returns 0
+
+The library found no devices during `begin()`.
+
+**Check:**
+
+1. **Power** — VDD connected to 3.3 V / 5 V, GND to GND, with no short.
+2. **Pull-up resistor** — a 4.7 kΩ resistor between DQ and the supply rail is **required**. Without
+   it the bus floats and nothing responds.
+3. **Data pin** — the GPIO number in `ONE_WIRE_BUS` must match the physical pin you wired DQ to.
+4. **Wiring** — confirm continuity with a multimeter: VDD to supply, GND to ground, DQ to your GPIO.
+5. **ESP32** — avoid GPIO0, GPIO2, GPIO15 (boot-strap pins). Use GPIO4 or GPIO5.
+6. **Multiple sensors** — each sensor must share the same DQ wire and pull-up; they do not need their
+   own pull-up resistors.
+
+---
+
+## Temperature reads −127 °C (`DEVICE_DISCONNECTED_C`)
+
+The sensor was found at `begin()` but is not responding when read.
+
+**Check:**
+
+1. **Connection** — a loose DQ wire is the most common cause. The sensor can respond during
+   enumeration but fail during the scratchpad read.
+2. **Parasite power with many sensors** — `isParasitePowerMode()` returning `true` with more than
+   two or three sensors is a sign the bus capacitor is draining. Switch to external power.
+3. **Long bus** — lower the pull-up resistor. A 4.7 kΩ at 3.3 V on a bus over 1 m is marginal.
+   Try 2.2 kΩ.
+4. **Short circuit** — `isConnected()` returning `false` for a valid address usually means a wiring
+   fault. Check DQ is not shorted to GND.
+
+---
+
+## Temperature reads −251 °C (`DEVICE_POWER_ON_RESET_C`)
+
+The DS18B20 has not yet completed its first conversion after power-on. This is the sensor's default
+scratchpad value straight out of reset.
+
+**Fix:** call `requestTemperatures()` and wait at least 750 ms (the full 12-bit conversion time)
+before reading. If the problem persists, the sensor may be receiving insufficient voltage.
+
+---
+
+## Temperature reads −250 °C (`DEVICE_INSUFFICIENT_POWER_C`)
+
+The DS18B20 is detecting an inadequate supply voltage.
+
+**Check:**
+
+1. Supply is at least 3.0 V (absolute minimum from the datasheet).
+2. Decoupling — add a 100 nF ceramic capacitor between VDD and GND close to the sensor.
+3. Long supply wire — excessive resistance on the VDD wire causes a voltage drop under load.
+
+---
+
+## Sensor returns a fixed value (e.g. always 85 °C)
+
+85 °C is the DS18B20's power-on reset temperature. The sensor is powering up but `requestTemperatures()`
+is not completing before `getTempCByIndex()` is called.
+
+**Fix:** ensure at least 750 ms elapses between calling `requestTemperatures()` and reading the
+result, or use blocking mode (the default: `setWaitForConversion(true)`).
+
+---
+
+## Readings are noisy or inconsistent
+
+**Check:**
+
+1. **Pull-up resistance** — if readings are intermittently wrong, the pull-up may be too high for
+   your bus length. Lower it.
+2. **Routing** — keep the DQ wire away from power lines and switching signals (PWM, motor drivers).
+3. **Decoupling** — add a 100 nF capacitor between VDD and GND at the sensor.
+4. **Multiple sensors** — if one sensor is marginal, it can corrupt the bus for all others. Remove
+   sensors one at a time to isolate the problem.
+5. **setRetryCount** — `getTempC(address, retryCount)` accepts a retry count. Passing 1 or 2 retries
+   can mask intermittent failures, but the underlying cause should be addressed.
+
+---
+
+## `begin()` takes too long
+
+Each call to `begin()` performs up to `MAX_INITIALIZATION_RETRIES` (3) bus scans with a
+`INITIALIZATION_DELAY_MS` (50 ms) gap between them. With many sensors or on a slow bus, this adds
+up. Strategies:
+
+- Call `begin()` once in `setup()`, never in `loop()`.
+- If you need to re-scan, use `verifyDeviceCount()` — it is cheaper than a full `begin()` for the
+  common case where the count has not changed.
+
+---
+
+## `getAddress()` in a loop is slow
+
+`getAddress()` calls `reset_search()` and walks the bus from scratch each time. Getting all n
+addresses by index costs n full bus searches.
+
+**Fix:** pass an `addressBook` buffer to `begin()` to capture all addresses in a single scan:
+
+```cpp
+DeviceAddress book[8];
+sensors.begin(book, 8);
+uint8_t n = sensors.getDS18Count();
+
+// book[0..n-1] now hold the addresses — no further bus scans needed
+```
+
+---
+
+## Alarm thresholds not persisting across power cycles
+
+Alarm thresholds are written to the scratchpad (RAM) by `setHighAlarmTemp()` / `setLowAlarmTemp()`.
+They are only stored to EEPROM when `saveScratchPad()` is called (or when `autoSaveScratchPad` is
+enabled, which is the default).
+
+**Check:**
+
+1. `sensors.getAutoSaveScratchPad()` returns `true` (default). If you disabled it, call
+   `sensors.saveScratchPad(addr)` explicitly after each change.
+2. EEPROM write failure — `saveScratchPad()` returns `false` on error. Check the return value.
+
+---
+
+## Library won't compile — `REQUIRESALARMS` / `REQUIRESNEW` errors
+
+These are boolean macros that must be defined before including the library:
+
+```cpp
+#define REQUIRESALARMS false   // exclude alarm support
+#define REQUIRESNEW    true    // include new/delete overloads
+#include <DallasTemperature.h>
+```
+
+Do not define them without a value (`#define REQUIRESALARMS` without `false`/`true`) — the
+library tests them with `#if REQUIRESALARMS` which treats an empty define as `1` (true).

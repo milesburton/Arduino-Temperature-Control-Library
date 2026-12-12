@@ -620,7 +620,11 @@ DallasTemperature::request_t DallasTemperature::requestTemperaturesByAddress(con
 
 DallasTemperature::request_t DallasTemperature::requestTemperaturesByIndex(uint8_t index) {
     DeviceAddress deviceAddress;
-    getAddress(deviceAddress, index);
+    if (!getAddress(deviceAddress, index)) {
+        request_t req = {};
+        req.result = false;
+        return req;
+    }
     return requestTemperaturesByAddress(deviceAddress);
 }
 
@@ -682,7 +686,7 @@ int8_t DallasTemperature::getLowAlarmTemp(const uint8_t* deviceAddress) {
 void DallasTemperature::resetAlarmSearch() {
     alarmSearchJunction = -1;
     alarmSearchExhausted = 0;
-    for (uint8_t i = 0; i < 7; i++) {
+    for (uint8_t i = 0; i < 8; i++) {
         alarmSearchAddress[i] = 0;
     }
 }
@@ -746,8 +750,10 @@ bool DallasTemperature::alarmSearch(uint8_t* newAddr) {
 bool DallasTemperature::hasAlarm(const uint8_t* deviceAddress) {
     ScratchPad scratchPad;
     if (isConnected(deviceAddress, scratchPad)) {
-        int8_t temp = calculateTemperature(deviceAddress, scratchPad) >> 7;
-        return (temp <= (int8_t)scratchPad[LOW_ALARM_TEMP] || 
+        int32_t raw = calculateTemperature(deviceAddress, scratchPad);
+        if (raw <= DEVICE_DISCONNECTED_RAW) return false;
+        int8_t temp = (int8_t)(raw >> 7);
+        return (temp <= (int8_t)scratchPad[LOW_ALARM_TEMP] ||
                 temp >= (int8_t)scratchPad[HIGH_ALARM_TEMP]);
     }
     return false;
@@ -831,13 +837,12 @@ void DallasTemperature::setUserDataByIndex(uint8_t deviceIndex, int16_t data) {
 }
 
 int16_t DallasTemperature::getUserData(const uint8_t* deviceAddress) {
-    int16_t data = 0;
     ScratchPad scratchPad;
     if (isConnected(deviceAddress, scratchPad)) {
-        data = scratchPad[HIGH_ALARM_TEMP] << 8;
-        data += scratchPad[LOW_ALARM_TEMP];
+        return (int16_t)((uint16_t)scratchPad[HIGH_ALARM_TEMP] << 8
+                        | scratchPad[LOW_ALARM_TEMP]);
     }
-    return data;
+    return 0;
 }
 
 int16_t DallasTemperature::getUserDataByIndex(uint8_t deviceIndex) {

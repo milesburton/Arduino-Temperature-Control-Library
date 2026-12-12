@@ -26,3 +26,10 @@ unittest:
     - uno
   libraries:
     - "OneWire"
+  testfiles:
+    # test_mock_hardware.cpp uses a shadow OneWire header and must be built
+    # separately (see the "Build and run mock-hardware tests" CI step).
+    # Excluding it here prevents arduino-ci from compiling it against the
+    # real OneWire, which causes a segfault under AddressSanitizer.
+    reject:
+      - "test_mock_hardware.cpp"

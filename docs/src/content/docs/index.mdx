@@ -1,0 +1,31 @@
+---
+title: Arduino Temperature Control Library
+description: A robust Arduino library for Maxim DS18B20 and compatible 1-Wire temperature sensors.
+---
+
+A robust, feature-complete Arduino library for Maxim Temperature Integrated Circuits. It wraps the
+1-Wire protocol to give you clean, indexed, or address-based temperature readings with a single call.
+
+## Supported devices
+
+| Device | Supply voltage | Notes |
+|:-------|:--------------:|:------|
+| DS18B20 | 3–5 V | Reference device; most widely used |
+| DS18S20 | 3–5 V | 9-bit resolution only |
+| DS1822 | 3–5 V | |
+| DS1820 | 5 V | 9-bit resolution only |
+| MAX31820 | 3 V ⚠️ | |
+| MAX31850/1 | 3–3.7 V ⚠️ | Thermocouple interface |
+
+## Quick links
+
+- [Getting Started](/Arduino-Temperature-Control-Library/getting-started/) — install and read your first sensor in minutes
+- [ESP32 Wiring](/Arduino-Temperature-Control-Library/wiring/esp32/) — full wiring guide with diagrams
+- [API Reference](/Arduino-Temperature-Control-Library/api/) — every public method documented
+- [Examples](/Arduino-Temperature-Control-Library/examples/) — runnable sketches included with the library
+- [Advanced](/Arduino-Temperature-Control-Library/advanced/) — async mode, parasitic power, multiple sensors
+
+## Credits
+
+Original development by Miles Burton. Multiple sensor support by Tim Newsome. Address-based
+temperature reading by Guil Barros. Async mode by Rob Tillaart.

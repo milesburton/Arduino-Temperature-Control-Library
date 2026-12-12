@@ -92,6 +92,7 @@ export default defineConfig({
 			],
 			sidebar: [
 				{ label: 'Overview', slug: 'index' },
+				{ label: "Beginner's Guide", slug: 'beginners-guide' },
 				{ label: 'Getting Started', slug: 'getting-started' },
 				{
 					label: 'Wiring',

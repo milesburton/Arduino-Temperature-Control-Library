@@ -1,0 +1,300 @@
+---
+title: API Reference
+description: Complete reference for every public method in the DallasTemperature library.
+---
+
+All methods are members of the `DallasTemperature` class. Construct it with a pointer to your
+`OneWire` instance:
+
+```cpp
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+```
+
+---
+
+## Setup
+
+### `begin()`
+
+```cpp
+void begin(uint8_t* addressBook = nullptr, uint8_t maxDeviceCount = 0);
+```
+
+Initialises the bus, discovers all devices, and reads their resolution settings. Call once in
+`setup()`. Optionally pass a pre-allocated address book array.
+
+### `getDeviceCount()`
+
+```cpp
+uint8_t getDeviceCount();
+```
+
+Returns the total number of 1-Wire devices found on the bus.
+
+### `getDS18Count()`
+
+```cpp
+uint8_t getDS18Count();
+```
+
+Returns the number of DS18-family temperature sensors specifically (excludes other 1-Wire devices).
+
+---
+
+## Reading temperatures
+
+### `requestTemperatures()`
+
+```cpp
+void requestTemperatures();
+```
+
+Sends a simultaneous temperature conversion command to all sensors on the bus. By default the
+library blocks until conversion is complete (see `setWaitForConversion`).
+
+### `getTempCByIndex()`
+
+```cpp
+float getTempCByIndex(uint8_t index);
+```
+
+Returns the temperature in Celsius for the sensor at `index` (0-based). Returns
+`DEVICE_DISCONNECTED_C` (-127.0) if the sensor is not found.
+
+### `getTempFByIndex()`
+
+```cpp
+float getTempFByIndex(uint8_t index);
+```
+
+Same as above, in Fahrenheit. Returns `DEVICE_DISCONNECTED_F` if the sensor is not found.
+
+### `getTempC(address)`
+
+```cpp
+float getTempC(const uint8_t* deviceAddress, byte retryCount = 0);
+```
+
+Returns the temperature in Celsius for the sensor at the given 8-byte ROM address. Prefer this
+over index-based access when you have multiple sensors — indices can shift if sensors are added
+or removed.
+
+### `getTempF(address)`
+
+```cpp
+float getTempF(const uint8_t* deviceAddress);
+```
+
+Returns the temperature in Fahrenheit for the given address.
+
+### `toFahrenheit()` (static)
+
+```cpp
+static float toFahrenheit(float celsius);
+```
+
+Utility conversion: Celsius to Fahrenheit.
+
+### `toCelsius()` (static)
+
+```cpp
+static float toCelsius(float fahrenheit);
+```
+
+Utility conversion: Fahrenheit to Celsius.
+
+---
+
+## Resolution
+
+| Resolution | Conversion time | Precision |
+|:----------:|:---------------:|:---------:|
+| 9-bit | 94 ms | ±0.5 °C |
+| 10-bit | 188 ms | ±0.25 °C |
+| 11-bit | 375 ms | ±0.125 °C |
+| 12-bit | 750 ms | ±0.0625 °C |
+
+### `setResolution(bits)`
+
+```cpp
+void setResolution(uint8_t newResolution);
+```
+
+Sets the resolution for all sensors (9–12 bits).
+
+### `setResolution(address, bits)`
+
+```cpp
+bool setResolution(const uint8_t* deviceAddress, uint8_t newResolution,
+                   bool skipGlobalBitResolutionCalculation = false);
+```
+
+Sets the resolution for a single sensor by address.
+
+### `getResolution()`
+
+```cpp
+uint8_t getResolution();
+```
+
+Returns the global resolution (the lowest resolution found across all sensors).
+
+### `millisToWaitForConversion()`
+
+```cpp
+uint16_t millisToWaitForConversion();
+```
+
+Returns the number of milliseconds to wait for conversion at the current resolution. Useful when
+using async mode.
+
+---
+
+## Async (non-blocking) mode
+
+By default `requestTemperatures()` blocks until conversion is complete. Disable that to run other
+code during conversion:
+
+```cpp
+sensors.setWaitForConversion(false);
+sensors.requestTemperatures();
+
+// do other work here...
+while (!sensors.isConversionComplete()) { /* yield */ }
+
+float tempC = sensors.getTempCByIndex(0);
+```
+
+### `setWaitForConversion(bool)`
+
+```cpp
+void setWaitForConversion(bool flag);
+```
+
+Pass `false` to return immediately from `requestTemperatures()`.
+
+### `getWaitForConversion()`
+
+```cpp
+bool getWaitForConversion();
+```
+
+Returns the current wait-for-conversion setting.
+
+### `isConversionComplete()`
+
+```cpp
+bool isConversionComplete();
+```
+
+Returns `true` when all sensors on the bus have finished their conversion.
+
+---
+
+## Alarms
+
+Each DS18B20 stores a high and low alarm threshold in non-volatile scratchpad memory.
+
+### `setHighAlarmTemp(address, temp)`
+
+```cpp
+void setHighAlarmTemp(const uint8_t* deviceAddress, int8_t celsius);
+```
+
+### `setLowAlarmTemp(address, temp)`
+
+```cpp
+void setLowAlarmTemp(const uint8_t* deviceAddress, int8_t celsius);
+```
+
+### `getHighAlarmTemp(address)` / `getLowAlarmTemp(address)`
+
+```cpp
+int8_t getHighAlarmTemp(const uint8_t* deviceAddress);
+int8_t getLowAlarmTemp(const uint8_t* deviceAddress);
+```
+
+### `hasAlarm(address)`
+
+```cpp
+bool hasAlarm(const uint8_t* deviceAddress);
+```
+
+Returns `true` if the last conversion result was outside the alarm thresholds stored on the sensor.
+
+### `processAlarms(handler)`
+
+```cpp
+void processAlarms(AlarmHandler* newFunction);
+```
+
+Calls `newFunction` for each sensor currently in an alarm state. See the [Alarm example](/Arduino-Temperature-Control-Library/examples/#alarm).
+
+---
+
+## Scratchpad
+
+### `saveScratchPad(address)` / `saveScratchPadByIndex(index)`
+
+```cpp
+bool saveScratchPad(const uint8_t* deviceAddress = nullptr);
+bool saveScratchPadByIndex(uint8_t deviceIndex);
+```
+
+Writes the scratchpad (resolution + alarm thresholds) to EEPROM so they survive power-off.
+
+### `recallScratchPad(address)` / `recallScratchPadByIndex(index)`
+
+```cpp
+bool recallScratchPad(const uint8_t* deviceAddress = nullptr);
+bool recallScratchPadByIndex(uint8_t deviceIndex);
+```
+
+Restores scratchpad settings from EEPROM.
+
+### `setAutoSaveScratchPad(bool)`
+
+```cpp
+void setAutoSaveScratchPad(bool flag);
+```
+
+When `true`, the library automatically saves the scratchpad after every `setResolution()` or alarm
+threshold change.
+
+---
+
+## Utility
+
+### `getAddress(address, index)`
+
+```cpp
+bool getAddress(uint8_t* deviceAddress, uint8_t index);
+```
+
+Fills `deviceAddress` with the 8-byte ROM address of the sensor at `index`. Returns `false` if the
+index is out of range.
+
+### `validAddress(address)`
+
+```cpp
+bool validAddress(const uint8_t* deviceAddress);
+```
+
+Returns `true` if the address passes a CRC check.
+
+### `isConnected(address)`
+
+```cpp
+bool isConnected(const uint8_t* deviceAddress);
+```
+
+Returns `true` if the sensor responds on the bus.
+
+### `isParasitePowerMode()`
+
+```cpp
+bool isParasitePowerMode();
+```
+
+Returns `true` if any sensor on the bus is operating in parasitic power mode.

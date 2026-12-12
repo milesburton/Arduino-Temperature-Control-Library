@@ -1,0 +1,96 @@
+---
+title: ESP32 Wiring
+description: How to wire a DS18B20 temperature sensor to an ESP32 DevKit, including pinout, pull-up guidance, and parasitic power mode.
+---
+
+import ds18b20Esp32 from '../../../assets/ds18b20-esp32.svg';
+import ds18b20Pinout from '../../../assets/ds18b20-pinout.svg';
+
+## DS18B20 pinout
+
+<img src={ds18b20Pinout.src} alt="DS18B20 TO-92 pinout — flat side facing viewer: GND left, DQ centre, VDD right" />
+
+Hold the DS18B20 with the flat side facing you. Left to right: **GND**, **DQ** (data), **VDD**.
+
+## Connection table
+
+| DS18B20 pin | ESP32 pin | Wire colour (convention) |
+|:------------|:----------|:-------------------------|
+| VDD (pin 3) | 3V3 | Red |
+| GND (pin 1) | GND | Black |
+| DQ (pin 2) | GPIO4 | Yellow |
+| DQ (pin 2) via 4.7 kΩ | 3V3 | — (pull-up) |
+
+## Wiring diagram — external power
+
+<img src={ds18b20Esp32.src} alt="ESP32 DevKit wired to DS18B20 with 4.7 kΩ pull-up on DQ" />
+
+## Pull-up resistor
+
+A pull-up between DQ and the supply rail is **required**. The 1-Wire bus is open-drain; without it
+the line floats and no communication is possible.
+
+| Bus length | Recommended resistor (3.3 V) |
+|:-----------|:-----------------------------|
+| < 1 m | 4.7 kΩ |
+| 1–10 m | 2.2 kΩ–3.3 kΩ |
+| > 10 m | 1 kΩ–2.2 kΩ |
+
+The DS18B20 datasheet specifies a 4.7 kΩ pull-up for a 5 V supply. At 3.3 V this gives a slightly
+weaker drive but works reliably for short buses. Lower the resistance if you see missed readings at
+distance or when many sensors share the bus.
+
+## GPIO selection
+
+**GPIO4** is a safe general-purpose choice. Avoid these pins for 1-Wire:
+
+| Pin | Why to avoid |
+|:----|:-------------|
+| GPIO0 | Boot mode: must be HIGH at power-on for normal boot |
+| GPIO2 | Boot mode: must be LOW at power-on for flash mode |
+| GPIO15 | Boot mode: affects SDIO/JTAG boot if pulled HIGH |
+| GPIO6–11 | Connected to internal flash on most DevKit modules |
+
+## Parasitic power mode
+
+Parasitic power (also called *phantom power*) lets the DS18B20 draw its operating current from the
+DQ data line, leaving the VDD pin unconnected (or tied to GND). It is useful when only two wires
+can reach the sensor.
+
+**Wiring for parasitic power:**
+
+| DS18B20 pin | Connect to |
+|:------------|:-----------|
+| GND (pin 1) | GND |
+| DQ (pin 2) | GPIO4 + 4.7 kΩ pull-up to 3V3 |
+| VDD (pin 3) | GND (or leave open) |
+
+Enable parasitic detection in code:
+
+```cpp
+sensors.begin();
+bool parasitic = sensors.isParasitePowerMode();
+Serial.printf("Parasitic power: %s\n", parasitic ? "yes" : "no");
+```
+
+:::caution
+Parasitic power limits the maximum bus length and the number of sensors. Maxim recommends against
+it for more than a few sensors or bus lengths over 1 m. External power is more reliable.
+:::
+
+## Multiple sensors on one bus
+
+All DS18B20 sensors share a single data wire. Each sensor has a unique 64-bit ROM address burned
+in at the factory. The library uses these addresses to target individual sensors.
+
+```cpp
+DeviceAddress addr;
+for (uint8_t i = 0; i < sensors.getDeviceCount(); i++) {
+  sensors.getAddress(addr, i);
+  sensors.requestTemperaturesByAddress(addr);
+  Serial.printf("Sensor %d: %.2f °C\n", i, sensors.getTempC(addr));
+}
+```
+
+Up to around 10 sensors work reliably on a single bus with a single pull-up at 3.3 V. Beyond that,
+use a lower pull-up resistance or add a dedicated strong pull-up transistor circuit.

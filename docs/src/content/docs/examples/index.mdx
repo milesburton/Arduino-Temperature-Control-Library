@@ -1,0 +1,108 @@
+---
+title: Examples
+description: Runnable sketches included with the DallasTemperature library.
+---
+
+The library ships with the following examples. After installation they appear in Arduino IDE under
+**File > Examples > DallasTemperature**.
+
+---
+
+## Simple
+
+**File:** `examples/Simple/Simple.ino`
+
+The minimum viable sketch: initialise the library, request a conversion, and print the result.
+Good starting point for any new project.
+
+---
+
+## Single
+
+**File:** `examples/Single/Single.ino`
+
+Reads a single sensor by its unique 64-bit address. Shows how to call `getAddress()` to discover
+the address at first run, then use `getTempC(address)` for subsequent reads. Preferred over
+index-based access in production code.
+
+---
+
+## Multiple
+
+**File:** `examples/Multiple/Multiple.ino`
+
+Demonstrates multiple DS18B20 sensors on a single 1-Wire bus. Iterates over all discovered
+devices and prints each temperature alongside its address.
+
+---
+
+## Alarm
+
+**File:** `examples/Alarm/Alarm.ino`
+
+Sets high and low alarm thresholds on a sensor using `setHighAlarmTemp()` and `setLowAlarmTemp()`,
+then uses `processAlarms()` with a custom handler to print a message when a threshold is crossed.
+
+---
+
+## AlarmHandler
+
+**File:** `examples/AlarmHandler/AlarmHandler.ino`
+
+Extends the Alarm example with a named callback function passed to `processAlarms()`. Useful
+pattern when you need to trigger an action (relay, buzzer, MQTT publish) on an alarm condition.
+
+---
+
+## WaitForConversion
+
+**File:** `examples/WaitForConversion/WaitForConversion.ino`
+
+Shows the difference between blocking and non-blocking conversion using `setWaitForConversion(false)`
+and `isConversionComplete()`. Use this pattern when the 750 ms conversion time would stall
+time-sensitive code.
+
+---
+
+## WaitForConversion2
+
+**File:** `examples/WaitForConversion2/WaitForConversion2.ino`
+
+A second async variant using `millisToWaitForConversion()` to calculate the exact delay for the
+current resolution, rather than polling `isConversionComplete()`.
+
+---
+
+## ESP-WebServer
+
+**File:** `examples/ESP-WebServer/ESP-WebServer.ino`
+
+ESP8266/ESP32 specific. Serves the current temperature as a JSON response over Wi-Fi. Demonstrates
+integration with `ESP8266WebServer` / `WebServer`.
+
+---
+
+## TwoPin_DS18B20
+
+**File:** `examples/TwoPin_DS18B20/TwoPin_DS18B20.ino`
+
+Parasitic power mode example using only two wires (GND + DQ). Shows how to verify the sensor is
+running in parasitic mode with `isParasitePowerMode()`.
+
+---
+
+## SaveRecallScratchPad
+
+**File:** `examples/SaveRecallScratchPad/SaveRecallScratchPad.ino`
+
+Demonstrates writing resolution and alarm settings to EEPROM via `saveScratchPad()` so they
+persist across power cycles, and restoring them with `recallScratchPad()`.
+
+---
+
+## UserDataDemo / SetUserData / UserDataWriteBatch
+
+**Files:** `examples/UserDataDemo/`, `examples/SetUserData/`, `examples/UserDataWriteBatch/`
+
+The DS18B20 scratchpad contains two user-data bytes. These examples show how to write and read
+arbitrary small values (sensor IDs, calibration offsets) to those bytes.

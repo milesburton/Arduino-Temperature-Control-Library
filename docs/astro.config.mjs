@@ -92,16 +92,20 @@ export default defineConfig({
 			],
 			sidebar: [
 				{ label: 'Overview', slug: 'index' },
+				{ label: "Beginner's Guide", slug: 'beginners-guide' },
 				{ label: 'Getting Started', slug: 'getting-started' },
 				{
 					label: 'Wiring',
 					items: [
+						{ label: 'Arduino Uno / Nano', slug: 'wiring/arduino-uno' },
 						{ label: 'ESP32', slug: 'wiring/esp32' },
 					],
 				},
 				{ label: 'API Reference', slug: 'api' },
 				{ label: 'Examples', slug: 'examples' },
 				{ label: 'Advanced', slug: 'advanced' },
+				{ label: 'Troubleshooting', slug: 'troubleshooting' },
+				{ label: 'Contributing & Testing', slug: 'contributing' },
 			],
 		}),
 	],

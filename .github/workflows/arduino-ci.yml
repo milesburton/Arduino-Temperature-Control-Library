@@ -78,6 +78,27 @@ jobs:
           export ARDUINO_CI_SELECTED_BOARD="arduino:avr:uno"
           bundle exec arduino_ci.rb --skip-examples-compilation
 
+      - name: Build and run mock-hardware tests
+        run: |
+          GEM_DIR=$(bundle exec ruby -e "puts Gem::Specification.find_by_name('arduino_ci').gem_dir")
+          CI_CPP="$GEM_DIR/cpp"
+          g++ -std=c++0x \
+              -I test/mock_includes \
+              -I "$CI_CPP/arduino" \
+              -I "$CI_CPP/unittest" \
+              -I . \
+              -DARDUINO=100 -DREQUIRESALARMS -DREQUIRESNEW \
+              -D__AVR__ -D__AVR_ATmega328P__ \
+              -fpermissive \
+              -o /tmp/test_mock_hardware \
+              test/test_mock_hardware.cpp \
+              "$CI_CPP/arduino/Arduino.cpp" \
+              "$CI_CPP/arduino/Godmode.cpp" \
+              "$CI_CPP/unittest/ArduinoUnitTests.cpp" \
+              "$CI_CPP/arduino/stdlib.cpp" \
+              DallasTemperature.cpp
+          /tmp/test_mock_hardware
+
       - name: Collect coverage
         run: |
           lcov --capture \

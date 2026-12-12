@@ -1,0 +1,148 @@
+---
+title: Arduino Uno / Nano Wiring
+description: How to wire a DS18B20 temperature sensor to an Arduino Uno or Nano, including pull-up guidance and parasitic power mode.
+---
+
+## DS18B20 pinout
+
+Hold the DS18B20 with the flat side facing you. Left to right: **GND** (pin 1), **DQ** (pin 2,
+data), **VDD** (pin 3).
+
+## Connection table
+
+| DS18B20 pin | Arduino pin | Wire colour (convention) |
+|:------------|:------------|:-------------------------|
+| VDD (pin 3) | 5V | Red |
+| GND (pin 1) | GND | Black |
+| DQ (pin 2) | D2 | Yellow |
+| DQ (pin 2) via 4.7 kΩ | 5V | — (pull-up) |
+
+## Wiring diagram — external power
+
+```
+DS18B20            Arduino Uno / Nano
+  ┌─────┐          ┌────────────────┐
+  │ GND ├──────────┤ GND            │
+  │  DQ ├──────────┤ D2             │
+  │     │    4.7kΩ │                │
+  │  DQ ├──/\/\/───┤ 5V             │
+  │ VDD ├──────────┤ 5V             │
+  └─────┘          └────────────────┘
+```
+
+A 4.7 kΩ resistor between DQ and 5V is required. Without it the 1-Wire bus floats and no
+communication is possible.
+
+## Quick start sketch
+
+```cpp
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+#define ONE_WIRE_BUS 2   // D2 on Uno/Nano
+
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+
+void setup() {
+    Serial.begin(9600);
+    sensors.begin();
+    Serial.print("Found ");
+    Serial.print(sensors.getDeviceCount());
+    Serial.println(" sensor(s)");
+}
+
+void loop() {
+    sensors.requestTemperatures();
+    float tempC = sensors.getTempCByIndex(0);
+
+    if (tempC == DEVICE_DISCONNECTED_C) {
+        Serial.println("Error: sensor not found");
+    } else {
+        Serial.print("Temperature: ");
+        Serial.print(tempC);
+        Serial.print(" °C  /  ");
+        Serial.print(DallasTemperature::toFahrenheit(tempC));
+        Serial.println(" °F");
+    }
+
+    delay(1000);
+}
+```
+
+## Pull-up resistor
+
+| Bus length | Recommended resistor (5 V) |
+|:-----------|:--------------------------|
+| < 1 m | 4.7 kΩ |
+| 1–10 m | 2.2 kΩ–3.3 kΩ |
+| > 10 m | 1 kΩ–2.2 kΩ |
+
+The DS18B20 datasheet specifies 4.7 kΩ at 5 V. Lower the resistance for longer runs or when many
+sensors share the bus — the pull-up must source enough current to charge the bus capacitance
+within the 1-Wire timing window.
+
+## GPIO selection
+
+Any digital pin works for 1-Wire. **D2** is the conventional default and matches the library
+examples. Avoid pins used by I²C (A4/A5 on Uno), SPI (D10–D13), or serial (D0/D1) if you need
+those interfaces simultaneously.
+
+## Parasitic power mode
+
+Parasitic power lets the DS18B20 draw its operating current from the data line. Only two wires
+are needed: GND and DQ.
+
+**Wiring for parasitic power:**
+
+| DS18B20 pin | Connect to |
+|:------------|:-----------|
+| GND (pin 1) | GND |
+| DQ (pin 2) | D2 + 4.7 kΩ pull-up to 5V |
+| VDD (pin 3) | GND (or leave open) |
+
+Enable parasite power detection in code:
+
+```cpp
+sensors.begin();
+if (sensors.isParasitePowerMode()) {
+    Serial.println("Parasitic power detected");
+}
+```
+
+:::caution
+Parasitic power is unreliable on buses longer than ~1 m or with more than two or three sensors.
+Conversion can fail silently if the internal capacitor drains before it completes. Use external
+power where possible.
+:::
+
+## Multiple sensors on one bus
+
+All DS18B20 sensors share a single data wire. Each sensor has a unique 64-bit ROM address.
+Add more sensors in parallel — VDD to 5V, GND to GND, DQ to DQ — no extra pull-up required:
+
+```
+5V ──┬────── VDD (sensor 1)
+     ├────── VDD (sensor 2)
+     └─4.7kΩ─┬── DQ (sensor 1)
+              └── DQ (sensor 2) ──── D2
+GND ─┬────── GND (sensor 1)
+     └────── GND (sensor 2)
+```
+
+```cpp
+sensors.begin();
+Serial.print(sensors.getDeviceCount());
+Serial.println(" sensor(s) found");
+
+sensors.requestTemperatures();
+for (uint8_t i = 0; i < sensors.getDeviceCount(); i++) {
+    Serial.print("Sensor ");
+    Serial.print(i);
+    Serial.print(": ");
+    Serial.println(sensors.getTempCByIndex(i));
+}
+```
+
+Up to around 10 sensors work reliably on a single bus. Beyond that, lower the pull-up resistance
+or add a dedicated strong pull-up transistor circuit.

@@ -15,6 +15,29 @@ The library ships with the following examples. After installation they appear in
 The minimum viable sketch: initialise the library, request a conversion, and print the result.
 Good starting point for any new project.
 
+```cpp
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+OneWire oneWire(2);
+DallasTemperature sensors(&oneWire);
+
+void setup() {
+    Serial.begin(9600);
+    sensors.begin();
+}
+
+void loop() {
+    sensors.requestTemperatures();
+    float tempC = sensors.getTempCByIndex(0);
+    if (tempC != DEVICE_DISCONNECTED_C) {
+        Serial.println(tempC);
+    } else {
+        Serial.println("Error: Could not read temperature data");
+    }
+}
+```
+
 ---
 
 ## Single
@@ -31,8 +54,45 @@ index-based access in production code.
 
 **File:** `examples/Multiple/Multiple.ino`
 
-Demonstrates multiple DS18B20 sensors on a single 1-Wire bus. Iterates over all discovered
-devices and prints each temperature alongside its address.
+Demonstrates two DS18B20 sensors on a single 1-Wire bus addressed by ROM. Discovers both sensors
+at startup using `getAddress()`, sets each to 9-bit resolution, and prints both temperatures every
+loop. Shows how to print an 8-byte ROM address in hex format.
+
+```cpp
+DeviceAddress inside, outside;
+sensors.begin();
+sensors.getAddress(inside,  0);
+sensors.getAddress(outside, 1);
+sensors.setResolution(inside,  9);
+sensors.setResolution(outside, 9);
+
+// In loop():
+sensors.requestTemperatures();
+Serial.printf("Inside:  %.2f °C\n", sensors.getTempC(inside));
+Serial.printf("Outside: %.2f °C\n", sensors.getTempC(outside));
+```
+
+---
+
+## Multibus\_simple
+
+**File:** `examples/Multibus_simple/Multibus_simple.ino`
+
+Multiple independent 1-Wire buses, each on its own GPIO pin with its own `DallasTemperature`
+instance. Each bus is polled independently. Useful when sensors are physically separated or when
+you need to avoid address collisions.
+
+```cpp
+OneWire ds18x20[] = { 3, 7 };          // buses on GPIO 3 and GPIO 7
+DallasTemperature sensor[2];
+
+void setup() {
+    for (int i = 0; i < 2; i++) {
+        sensor[i].setOneWire(&ds18x20[i]);
+        sensor[i].begin();
+    }
+}
+```
 
 ---
 
@@ -40,8 +100,9 @@ devices and prints each temperature alongside its address.
 
 **File:** `examples/Alarm/Alarm.ino`
 
-Sets high and low alarm thresholds on a sensor using `setHighAlarmTemp()` and `setLowAlarmTemp()`,
-then uses `processAlarms()` with a custom handler to print a message when a threshold is crossed.
+Sets high and low alarm thresholds on two sensors using `setHighAlarmTemp()` and `setLowAlarmTemp()`,
+then uses `hasAlarm()` per-sensor to detect threshold crossings. Also shows the alternate
+`alarmSearch()` bus-scan approach in commented-out code.
 
 ---
 
@@ -49,8 +110,9 @@ then uses `processAlarms()` with a custom handler to print a message when a thre
 
 **File:** `examples/AlarmHandler/AlarmHandler.ino`
 
-Extends the Alarm example with a named callback function passed to `processAlarms()`. Useful
-pattern when you need to trigger an action (relay, buzzer, MQTT publish) on an alarm condition.
+Extends the Alarm example with `setAlarmHandler()` and `processAlarms()`. A named callback
+receives the ROM address of each sensor in alarm — useful when you need to trigger an action
+(relay, buzzer, MQTT publish) on a threshold crossing.
 
 ---
 
@@ -58,9 +120,10 @@ pattern when you need to trigger an action (relay, buzzer, MQTT publish) on an a
 
 **File:** `examples/WaitForConversion/WaitForConversion.ino`
 
-Shows the difference between blocking and non-blocking conversion using `setWaitForConversion(false)`
-and `isConversionComplete()`. Use this pattern when the 750 ms conversion time would stall
-time-sensitive code.
+Demonstrates the difference between blocking and non-blocking conversion. Calls
+`requestTemperatures()` in blocking mode first (measures the wall-clock time), then again with
+`setWaitForConversion(false)` and a manual delay. Shows exactly how much time the library
+saves by switching to async mode.
 
 ---
 
@@ -69,25 +132,25 @@ time-sensitive code.
 **File:** `examples/WaitForConversion2/WaitForConversion2.ino`
 
 A second async variant using `millisToWaitForConversion()` to calculate the exact delay for the
-current resolution, rather than polling `isConversionComplete()`.
+current resolution, rather than hard-coding 750 ms.
 
 ---
 
-## ESP-WebServer
+## Timing
 
-**File:** `examples/ESP-WebServer/ESP-WebServer.ino`
+**File:** `examples/Timing/Timing.ino`
 
-ESP8266/ESP32 specific. Serves the current temperature as a JSON response over Wi-Fi. Demonstrates
-integration with `ESP8266WebServer` / `WebServer`.
+Benchmarks conversion time at all four resolutions (9–12 bit), running 20 conversions per
+resolution and reporting the average actual time vs. the datasheet specification. Useful for
+verifying sensor behaviour on marginal buses. Output looks like:
 
----
-
-## TwoPin_DS18B20
-
-**File:** `examples/TwoPin_DS18B20/TwoPin_DS18B20.ino`
-
-Parasitic power mode example using only two wires (GND + DQ). Shows how to verify the sensor is
-running in parasitic mode with `isParasitePowerMode()`.
+```
+RES  TIME  ACTUAL  GAIN
+9    94    96.4    102.6%
+10   188   191.1   101.6%
+11   375   378.3   100.9%
+12   750   753.7   100.5%
+```
 
 ---
 
@@ -100,9 +163,60 @@ persist across power cycles, and restoring them with `recallScratchPad()`.
 
 ---
 
+## ExternalPullup
+
+**File:** `examples/ExternalPullup/ExternalPullup.ino`
+
+Shows how to use `setPullupPin()` to drive a GPIO pin as a strong pull-up during EEPROM writes
+and parasite-power conversions. Needed on longer buses or when multiple sensors share a bus in
+parasitic mode.
+
+---
+
+## TwoPin\_DS18B20
+
+**File:** `examples/TwoPin_DS18B20/TwoPin_DS18B20.ino`
+
+Parasitic power mode example using only two wires (GND + DQ). Shows how to verify the sensor is
+running in parasitic mode with `isParasitePowerMode()`.
+
+---
+
 ## UserDataDemo / SetUserData / UserDataWriteBatch
 
 **Files:** `examples/UserDataDemo/`, `examples/SetUserData/`, `examples/UserDataWriteBatch/`
 
-The DS18B20 scratchpad contains two user-data bytes. These examples show how to write and read
-arbitrary small values (sensor IDs, calibration offsets) to those bytes.
+The DS18B20 scratchpad contains two user-data bytes (the alarm-threshold registers). These
+examples show how to write and read arbitrary small values — sensor IDs, calibration offsets —
+to those bytes when alarm functionality is not in use.
+
+---
+
+## readPowerSupply
+
+**File:** `examples/readPowerSupply/readPowerSupply.ino`
+
+Calls `readPowerSupply()` for each sensor individually to identify which devices are running
+in parasitic power mode and which have an external supply. Useful during hardware bring-up to
+confirm wiring.
+
+---
+
+## oneWireSearch
+
+**File:** `examples/oneWireSearch/oneWireSearch.ino`
+
+A lower-level utility that uses the underlying `OneWire` library directly to enumerate all
+devices on the bus and print their raw 8-byte ROM addresses. Useful for discovering addresses
+before writing address-specific code, or for debugging a bus with an unknown mixture of
+1-Wire devices.
+
+---
+
+## Tester
+
+**File:** `examples/Tester/Tester.ino`
+
+An interactive serial-command sketch for exercising the library. Accepts commands to trigger
+conversions, read temperatures, set resolution, print addresses, and modify alarm thresholds.
+Useful for hardware bring-up and manual sensor verification.

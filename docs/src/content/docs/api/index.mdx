@@ -22,7 +22,16 @@ void begin(uint8_t* addressBook = nullptr, uint8_t maxDeviceCount = 0);
 ```
 
 Initialises the bus, discovers all devices, and reads their resolution settings. Call once in
-`setup()`. Optionally pass a pre-allocated address book array.
+`setup()`.
+
+Optionally pass a pre-allocated address book to capture device ROMs during enumeration, avoiding a
+second bus scan later:
+
+```cpp
+DeviceAddress book[4];
+sensors.begin(book, 4);
+// book[0..n-1] now hold the addresses of devices found
+```
 
 ### `getDeviceCount()`
 
@@ -30,7 +39,7 @@ Initialises the bus, discovers all devices, and reads their resolution settings.
 uint8_t getDeviceCount();
 ```
 
-Returns the total number of 1-Wire devices found on the bus.
+Returns the total number of 1-Wire devices found on the bus (including non-temperature devices).
 
 ### `getDS18Count()`
 
@@ -38,7 +47,79 @@ Returns the total number of 1-Wire devices found on the bus.
 uint8_t getDS18Count();
 ```
 
-Returns the number of DS18-family temperature sensors specifically (excludes other 1-Wire devices).
+Returns the number of DS18-family temperature sensors specifically (DS18B20, DS18S20, DS1822,
+DS1825, DS28EA00). Excludes other 1-Wire devices.
+
+### `verifyDeviceCount()`
+
+```cpp
+bool verifyDeviceCount();
+```
+
+Requests temperatures from all indexed sensors and compares the responding count against the value
+recorded at `begin()`. If the actual count is higher, calls `begin()` again and returns `true`.
+Useful for detecting hot-plugged sensors.
+
+---
+
+## Device addressing
+
+### `getAddress(address, index)`
+
+```cpp
+bool getAddress(uint8_t* deviceAddress, uint8_t index);
+```
+
+Fills `deviceAddress` (8 bytes) with the ROM address of the sensor at `index` (0-based). Returns
+`false` if the index is out of range. Performs a fresh bus search each call — prefer storing
+addresses from `begin()` or the first `getAddress()` call rather than calling this in a loop.
+
+### `validAddress(address)`
+
+```cpp
+bool validAddress(const uint8_t* deviceAddress);
+```
+
+Returns `true` if the address passes a CRC check (byte 7 is the OneWire CRC of bytes 0–6).
+
+### `validFamily(address)`
+
+```cpp
+bool validFamily(const uint8_t* deviceAddress);
+```
+
+Returns `true` if the family byte (address[0]) belongs to a supported device type.
+
+---
+
+## Connection
+
+### `isConnected(address)`
+
+```cpp
+bool isConnected(const uint8_t* deviceAddress);
+bool isConnected(const uint8_t* deviceAddress, uint8_t* scratchPad);
+```
+
+Returns `true` if the sensor responds on the bus and its scratchpad CRC is valid. The second
+overload also fills `scratchPad` (9 bytes) with the raw register contents.
+
+### `readPowerSupply(address)`
+
+```cpp
+bool readPowerSupply(const uint8_t* deviceAddress = nullptr);
+```
+
+Returns `true` if the sensor is running in parasitic power mode. Pass `nullptr` to query the whole
+bus (broadcasts SKIP ROM).
+
+### `isParasitePowerMode()`
+
+```cpp
+bool isParasitePowerMode();
+```
+
+Returns `true` if any sensor discovered at `begin()` reported parasitic power.
 
 ---
 
@@ -47,22 +128,40 @@ Returns the number of DS18-family temperature sensors specifically (excludes oth
 ### `requestTemperatures()`
 
 ```cpp
-void requestTemperatures();
+request_t requestTemperatures();
 ```
 
-Sends a simultaneous temperature conversion command to all sensors on the bus. By default the
-library blocks until conversion is complete (see `setWaitForConversion`).
+Sends a simultaneous temperature conversion command to all sensors on the bus. Returns a
+`request_t` struct (see below). By default the call blocks until conversion is complete —
+use `setWaitForConversion(false)` for non-blocking operation.
 
-### `getTempCByIndex()`
+### `requestTemperaturesByAddress(address)`
+
+```cpp
+request_t requestTemperaturesByAddress(const uint8_t* deviceAddress);
+```
+
+Triggers conversion for a single sensor. Returns `request_t` with `result = false` if the sensor
+is not found.
+
+### `requestTemperaturesByIndex(index)`
+
+```cpp
+request_t requestTemperaturesByIndex(uint8_t index);
+```
+
+Triggers conversion for the sensor at `index`.
+
+### `getTempCByIndex(index)`
 
 ```cpp
 float getTempCByIndex(uint8_t index);
 ```
 
-Returns the temperature in Celsius for the sensor at `index` (0-based). Returns
-`DEVICE_DISCONNECTED_C` (-127.0) if the sensor is not found.
+Returns the temperature in Celsius for the sensor at `index`. Returns `DEVICE_DISCONNECTED_C`
+(-127.0) if the sensor is not found.
 
-### `getTempFByIndex()`
+### `getTempFByIndex(index)`
 
 ```cpp
 float getTempFByIndex(uint8_t index);
@@ -76,9 +175,9 @@ Same as above, in Fahrenheit. Returns `DEVICE_DISCONNECTED_F` if the sensor is n
 float getTempC(const uint8_t* deviceAddress, byte retryCount = 0);
 ```
 
-Returns the temperature in Celsius for the sensor at the given 8-byte ROM address. Prefer this
-over index-based access when you have multiple sensors — indices can shift if sensors are added
-or removed.
+Returns the temperature in Celsius for the given 8-byte ROM address. Prefer this over index-based
+access when you have multiple sensors — indices can shift if sensors are added or removed. Pass a
+non-zero `retryCount` to retry on a failed scratchpad read.
 
 ### `getTempF(address)`
 
@@ -88,32 +187,87 @@ float getTempF(const uint8_t* deviceAddress);
 
 Returns the temperature in Fahrenheit for the given address.
 
-### `toFahrenheit()` (static)
+### `getTemp(address)`
 
 ```cpp
-static float toFahrenheit(float celsius);
+int32_t getTemp(const uint8_t* deviceAddress, byte retryCount = 0);
 ```
 
-Utility conversion: Celsius to Fahrenheit.
+Returns the raw fixed-point temperature value (1 LSB = 1/128 °C). Use `rawToCelsius()` to
+convert. Returns `DEVICE_DISCONNECTED_RAW` on failure.
 
-### `toCelsius()` (static)
+---
+
+## `request_t`
 
 ```cpp
-static float toCelsius(float fahrenheit);
+struct request_t {
+    bool result;
+    unsigned long timestamp;
+    operator bool();
+};
 ```
 
-Utility conversion: Fahrenheit to Celsius.
+Returned by `requestTemperatures()` and its variants. Evaluates to `true` in a boolean context
+when the request was sent successfully. `timestamp` holds the `millis()` value at the moment the
+conversion was triggered — pass it to `blockTillConversionComplete()` to avoid double-counting
+the elapsed time.
+
+---
+
+## Conversion control
+
+### `setWaitForConversion(bool)` / `getWaitForConversion()`
+
+```cpp
+void setWaitForConversion(bool flag);
+bool getWaitForConversion();
+```
+
+When `true` (default), `requestTemperatures()` blocks until conversion is complete. Set to
+`false` for async (non-blocking) operation.
+
+### `setCheckForConversion(bool)` / `getCheckForConversion()`
+
+```cpp
+void setCheckForConversion(bool flag);
+bool getCheckForConversion();
+```
+
+When `true` (default) and the sensor is not in parasitic power mode, the library polls
+`isConversionComplete()` rather than waiting a fixed delay. Set to `false` to always use a fixed
+delay.
+
+### `isConversionComplete()`
+
+```cpp
+bool isConversionComplete();
+```
+
+Returns `true` when all sensors on the bus have finished their conversion. Only meaningful after
+calling `requestTemperatures()` with `waitForConversion = false`.
+
+### `blockTillConversionComplete(bitResolution)`
+
+```cpp
+void blockTillConversionComplete(uint8_t bitResolution);
+void blockTillConversionComplete(uint8_t bitResolution, unsigned long start);
+void blockTillConversionComplete(uint8_t bitResolution, request_t req);
+```
+
+Blocks until conversion is complete. The overload accepting a `start` timestamp (or `request_t`)
+accounts for time already elapsed since the conversion was triggered.
 
 ---
 
 ## Resolution
 
-| Resolution | Conversion time | Precision |
+| Resolution | Conversion time | Step size |
 |:----------:|:---------------:|:---------:|
-| 9-bit | 94 ms | ±0.5 °C |
-| 10-bit | 188 ms | ±0.25 °C |
-| 11-bit | 375 ms | ±0.125 °C |
-| 12-bit | 750 ms | ±0.0625 °C |
+| 9-bit | 94 ms | 0.5 °C |
+| 10-bit | 188 ms | 0.25 °C |
+| 11-bit | 375 ms | 0.125 °C |
+| 12-bit | 750 ms | 0.0625 °C |
 
 ### `setResolution(bits)`
 
@@ -121,7 +275,9 @@ Utility conversion: Fahrenheit to Celsius.
 void setResolution(uint8_t newResolution);
 ```
 
-Sets the resolution for all sensors (9–12 bits).
+Sets the resolution for all sensors (9–12 bits). Values outside this range are clamped. If a
+DS18S20 is present on the bus, the global conversion wait time is raised to 750 ms regardless of
+the requested resolution (DS18S20 always requires the full conversion time).
 
 ### `setResolution(address, bits)`
 
@@ -130,7 +286,10 @@ bool setResolution(const uint8_t* deviceAddress, uint8_t newResolution,
                    bool skipGlobalBitResolutionCalculation = false);
 ```
 
-Sets the resolution for a single sensor by address.
+Sets the resolution for a single sensor by address. Returns `false` if the sensor is not
+connected. The `skipGlobalBitResolutionCalculation` flag avoids a secondary bus scan when you are
+setting multiple sensors in a loop — set it to `true` on all but the last call, then call
+`setResolution(bits)` once to recalculate the global value.
 
 ### `getResolution()`
 
@@ -138,75 +297,50 @@ Sets the resolution for a single sensor by address.
 uint8_t getResolution();
 ```
 
-Returns the global resolution (the lowest resolution found across all sensors).
+Returns the global resolution — the highest resolution found across all sensors.
 
-### `millisToWaitForConversion()`
+### `getResolution(address)`
+
+```cpp
+uint8_t getResolution(const uint8_t* deviceAddress);
+```
+
+Returns the resolution stored in the scratchpad of the named sensor. Returns 12 for DS18S20
+(which always needs a full-resolution conversion time regardless of its 9-bit output). Returns
+0 if the sensor is not connected.
+
+### `millisToWaitForConversion()` (instance)
 
 ```cpp
 uint16_t millisToWaitForConversion();
 ```
 
-Returns the number of milliseconds to wait for conversion at the current resolution. Useful when
-using async mode.
+Returns the number of milliseconds to wait at the current global resolution.
 
----
-
-## Async (non-blocking) mode
-
-By default `requestTemperatures()` blocks until conversion is complete. Disable that to run other
-code during conversion:
+### `millisToWaitForConversion(bits)` (static)
 
 ```cpp
-sensors.setWaitForConversion(false);
-sensors.requestTemperatures();
-
-// do other work here...
-while (!sensors.isConversionComplete()) { /* yield */ }
-
-float tempC = sensors.getTempCByIndex(0);
+static uint16_t millisToWaitForConversion(uint8_t bitResolution);
 ```
 
-### `setWaitForConversion(bool)`
-
-```cpp
-void setWaitForConversion(bool flag);
-```
-
-Pass `false` to return immediately from `requestTemperatures()`.
-
-### `getWaitForConversion()`
-
-```cpp
-bool getWaitForConversion();
-```
-
-Returns the current wait-for-conversion setting.
-
-### `isConversionComplete()`
-
-```cpp
-bool isConversionComplete();
-```
-
-Returns `true` when all sensors on the bus have finished their conversion.
+Returns the conversion wait time for the given resolution (9–12 bits). Any other value returns
+750 ms (the safe maximum).
 
 ---
 
 ## Alarms
 
-Each DS18B20 stores a high and low alarm threshold in non-volatile scratchpad memory.
+Each DS18B20 stores an 8-bit high and low alarm threshold in its non-volatile scratchpad.
 
-### `setHighAlarmTemp(address, temp)`
+### `setHighAlarmTemp(address, temp)` / `setLowAlarmTemp(address, temp)`
 
 ```cpp
 void setHighAlarmTemp(const uint8_t* deviceAddress, int8_t celsius);
+void setLowAlarmTemp(const uint8_t* deviceAddress,  int8_t celsius);
 ```
 
-### `setLowAlarmTemp(address, temp)`
-
-```cpp
-void setLowAlarmTemp(const uint8_t* deviceAddress, int8_t celsius);
-```
+Sets the alarm threshold in degrees Celsius (clamped to −55 … +125). Call `saveScratchPad()` to
+persist the value across power cycles.
 
 ### `getHighAlarmTemp(address)` / `getLowAlarmTemp(address)`
 
@@ -214,6 +348,8 @@ void setLowAlarmTemp(const uint8_t* deviceAddress, int8_t celsius);
 int8_t getHighAlarmTemp(const uint8_t* deviceAddress);
 int8_t getLowAlarmTemp(const uint8_t* deviceAddress);
 ```
+
+Returns the stored alarm threshold, or `DEVICE_DISCONNECTED_C` if the sensor is not connected.
 
 ### `hasAlarm(address)`
 
@@ -223,17 +359,53 @@ bool hasAlarm(const uint8_t* deviceAddress);
 
 Returns `true` if the last conversion result was outside the alarm thresholds stored on the sensor.
 
-### `processAlarms(handler)`
+### `hasAlarm()` (bus scan)
 
 ```cpp
-void processAlarms(AlarmHandler* newFunction);
+bool hasAlarm();
 ```
 
-Calls `newFunction` for each sensor currently in an alarm state. See the [Alarm example](/Arduino-Temperature-Control-Library/examples/#alarm).
+Returns `true` if any sensor on the bus is currently in an alarm state.
+
+### `setAlarmHandler(handler)`
+
+```cpp
+typedef void AlarmHandler(const uint8_t*);
+void setAlarmHandler(const AlarmHandler* handler);
+bool hasAlarmHandler();
+```
+
+Registers a callback function. The function receives the 8-byte ROM address of the alarming sensor.
+
+### `processAlarms()`
+
+```cpp
+void processAlarms();
+```
+
+Scans the bus for sensors in alarm and calls the registered alarm handler for each one. Does
+nothing if no handler is registered.
+
+### `resetAlarmSearch()` / `alarmSearch(address)`
+
+```cpp
+void resetAlarmSearch();
+bool alarmSearch(uint8_t* newAddr);
+```
+
+Low-level alarm search. Call `resetAlarmSearch()` before iterating:
+
+```cpp
+DeviceAddress alarmAddr;
+sensors.resetAlarmSearch();
+while (sensors.alarmSearch(alarmAddr)) {
+    // alarmAddr holds the next alarming device
+}
+```
 
 ---
 
-## Scratchpad
+## Scratchpad / EEPROM
 
 ### `saveScratchPad(address)` / `saveScratchPadByIndex(index)`
 
@@ -242,7 +414,8 @@ bool saveScratchPad(const uint8_t* deviceAddress = nullptr);
 bool saveScratchPadByIndex(uint8_t deviceIndex);
 ```
 
-Writes the scratchpad (resolution + alarm thresholds) to EEPROM so they survive power-off.
+Writes the scratchpad (resolution + alarm thresholds) to EEPROM so they survive power-off. Pass
+`nullptr` to save all sensors. Returns `false` if the sensor is not found.
 
 ### `recallScratchPad(address)` / `recallScratchPadByIndex(index)`
 
@@ -251,50 +424,119 @@ bool recallScratchPad(const uint8_t* deviceAddress = nullptr);
 bool recallScratchPadByIndex(uint8_t deviceIndex);
 ```
 
-Restores scratchpad settings from EEPROM.
+Restores scratchpad settings from EEPROM. Returns `false` if the sensor is not found.
 
-### `setAutoSaveScratchPad(bool)`
+### `setAutoSaveScratchPad(bool)` / `getAutoSaveScratchPad()`
 
 ```cpp
 void setAutoSaveScratchPad(bool flag);
+bool getAutoSaveScratchPad();
 ```
 
-When `true`, the library automatically saves the scratchpad after every `setResolution()` or alarm
-threshold change.
+When `true` (default), the library automatically saves the scratchpad to EEPROM after every
+`setResolution()` or alarm threshold change. Disable this to reduce EEPROM wear in applications
+that change these settings frequently.
+
+### `readScratchPad(address, buffer)` / `writeScratchPad(address, buffer)`
+
+```cpp
+bool readScratchPad(const uint8_t* deviceAddress, uint8_t* scratchPad);
+void writeScratchPad(const uint8_t* deviceAddress, const uint8_t* scratchPad);
+```
+
+Low-level direct scratchpad access. `readScratchPad` fills a 9-byte buffer and returns `false` if
+the bus reset fails. `writeScratchPad` writes bytes 2–4 (high alarm, low alarm, configuration)
+back to the sensor.
 
 ---
 
-## Utility
+## User data
 
-### `getAddress(address, index)`
+The DS18B20 scratchpad contains two bytes (the high-alarm and low-alarm registers) that can store
+arbitrary 16-bit values when alarm functionality is not in use.
 
-```cpp
-bool getAddress(uint8_t* deviceAddress, uint8_t index);
-```
-
-Fills `deviceAddress` with the 8-byte ROM address of the sensor at `index`. Returns `false` if the
-index is out of range.
-
-### `validAddress(address)`
+### `setUserData(address, data)` / `setUserDataByIndex(index, data)`
 
 ```cpp
-bool validAddress(const uint8_t* deviceAddress);
+void setUserData(const uint8_t* deviceAddress, int16_t data);
+void setUserDataByIndex(uint8_t deviceIndex, int16_t data);
 ```
 
-Returns `true` if the address passes a CRC check.
-
-### `isConnected(address)`
+### `getUserData(address)` / `getUserDataByIndex(index)`
 
 ```cpp
-bool isConnected(const uint8_t* deviceAddress);
+int16_t getUserData(const uint8_t* deviceAddress);
+int16_t getUserDataByIndex(uint8_t deviceIndex);
 ```
 
-Returns `true` if the sensor responds on the bus.
+---
 
-### `isParasitePowerMode()`
+## Temperature conversion utilities (static)
+
+### `toFahrenheit(celsius)` / `toCelsius(fahrenheit)`
 
 ```cpp
-bool isParasitePowerMode();
+static float toFahrenheit(float celsius);
+static float toCelsius(float fahrenheit);
 ```
 
-Returns `true` if any sensor on the bus is operating in parasitic power mode.
+Unit conversion utilities. These are standalone mathematical conversions with no hardware
+dependency.
+
+### `rawToCelsius(raw)`
+
+```cpp
+static float rawToCelsius(int32_t raw);
+```
+
+Converts the library's internal fixed-point format (1 LSB = 1/128 °C) to Celsius. Any value
+≤ `DEVICE_DISCONNECTED_RAW` returns `DEVICE_DISCONNECTED_C`. Note that all fault sentinel RAW
+values are more negative than `DEVICE_DISCONNECTED_RAW`, so they also return
+`DEVICE_DISCONNECTED_C` from this function.
+
+### `rawToFahrenheit(raw)`
+
+```cpp
+static float rawToFahrenheit(int32_t raw);
+```
+
+Converts raw fixed-point to Fahrenheit. Same sentinel handling as `rawToCelsius`.
+
+### `celsiusToRaw(celsius)`
+
+```cpp
+static int16_t celsiusToRaw(float celsius);
+```
+
+Converts a Celsius value to the library's raw fixed-point format. Useful for computing alarm
+thresholds programmatically.
+
+---
+
+## Error sentinels
+
+These constants are returned by temperature-reading functions when the sensor cannot be read:
+
+| Constant | Celsius | Fahrenheit | Raw |
+|:---------|--------:|----------:|----:|
+| `DEVICE_DISCONNECTED` | −127 °C | −196.6 °F | −7040 |
+| `DEVICE_FAULT_OPEN` | −254 °C | −425.2 °F | −32512 |
+| `DEVICE_FAULT_SHORTGND` | −253 °C | −423.4 °F | −32384 |
+| `DEVICE_FAULT_SHORTVDD` | −252 °C | −421.6 °F | −32256 |
+| `DEVICE_POWER_ON_RESET` | −251 °C | −419.8 °F | −32128 |
+| `DEVICE_INSUFFICIENT_POWER` | −250 °C | −418.0 °F | −32000 |
+
+The `_OPEN`, `_SHORTGND`, and `_SHORTVDD` faults are reported by the MAX31850 thermocouple
+interface. `DEVICE_POWER_ON_RESET` indicates a DS18B20 that has not yet performed its first
+conversion after power-on. `DEVICE_INSUFFICIENT_POWER` indicates a DS18B20 receiving inadequate
+supply voltage.
+
+Always check for `DEVICE_DISCONNECTED_C` (or `_F`, `_RAW`) before using a temperature reading:
+
+```cpp
+float tempC = sensors.getTempCByIndex(0);
+if (tempC == DEVICE_DISCONNECTED_C) {
+    Serial.println("Sensor not found");
+    return;
+}
+```

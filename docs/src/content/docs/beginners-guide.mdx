@@ -1,0 +1,208 @@
+---
+title: Beginner's Guide
+description: A friendly introduction to temperature sensors and the DallasTemperature library — no experience needed.
+---
+
+## What does this library do?
+
+This library lets your Arduino or ESP32 read the temperature from a small electronic sensor called
+a **DS18B20**. You can then show that temperature on your computer screen, store it, or use it to
+control something — like turning on a fan when it gets too hot.
+
+---
+
+## What you need
+
+| Part | What it looks like | What it does |
+|:-----|:-------------------|:-------------|
+| Arduino Uno (or similar) | A blue or green circuit board with a USB socket | The small computer that runs your code |
+| DS18B20 sensor | A black component about the size of a Tic Tac, with three legs | Measures temperature |
+| 4.7 kΩ resistor | A tiny striped cylinder | Keeps the data wire working properly |
+| Jumper wires | Coloured flexible wires | Connects everything together |
+| USB cable | The cable that came with your Arduino | Connects Arduino to your computer |
+
+You will also need **Arduino IDE** installed on your computer (free download from
+[arduino.cc](https://www.arduino.cc/en/software)).
+
+---
+
+## Understanding the DS18B20 sensor
+
+The DS18B20 looks like a small black bullet with three legs. Hold it with the **flat side facing
+you**:
+
+```
+  Flat side facing you
+  ┌──────┐
+  │      │
+  1  2  3
+  │  │  │
+ GND DQ VDD
+```
+
+| Leg | Name | Connect to |
+|:----|:-----|:-----------|
+| 1 (left) | GND | Ground (GND) on your Arduino |
+| 2 (middle) | DQ | A digital pin on your Arduino (we use **pin 2**) |
+| 3 (right) | VDD | 5 V on your Arduino |
+
+The middle leg (DQ) also needs a **4.7 kΩ resistor** connecting it to 5 V. Without it the sensor
+cannot talk to your Arduino. Think of the resistor as a "helper" that keeps the wire at the right
+voltage when the sensor is not sending data.
+
+---
+
+## Wiring it up (Arduino Uno)
+
+Here is how to connect everything. Take your time — getting the wiring right is the most important
+step.
+
+```
+Arduino Uno         DS18B20 sensor
+──────────          ──────────────
+5V  ───────────────── Leg 3 (VDD)
+5V  ──── 4.7 kΩ ───── Leg 2 (DQ)   ← resistor between 5V and DQ
+D2  ───────────────── Leg 2 (DQ)
+GND ───────────────── Leg 1 (GND)
+```
+
+:::tip[Double-check before powering on]
+Connecting the sensor the wrong way round will not damage your Arduino, but the sensor will get
+warm and give wrong readings. Always double-check leg 1 (GND) goes to GND and leg 3 (VDD) goes to
+5 V.
+:::
+
+---
+
+## Installing the library
+
+Before you write any code you need to install two libraries in Arduino IDE.
+
+1. Open **Arduino IDE**.
+2. Go to **Tools → Manage Libraries…**
+3. In the search box, type **DallasTemperature**.
+4. Click **Install** next to the one by Miles Burton.
+5. A pop-up may ask if you want to install dependencies — click **Install All**.
+6. The **OneWire** library should now be installed too. If not, search for it separately and
+   install the one by Paul Stoffregen.
+
+---
+
+## Your first sketch
+
+Copy this code into Arduino IDE and upload it to your Arduino.
+
+```cpp
+// Include the two libraries we just installed
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+// Tell the library which pin the sensor data wire is connected to
+#define ONE_WIRE_BUS 2
+
+// Set up the sensor
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+
+void setup() {
+  // Start the serial monitor so we can see the temperature on screen
+  Serial.begin(9600);
+
+  // Start up the library and find the sensor
+  sensors.begin();
+
+  Serial.print("Found ");
+  Serial.print(sensors.getDeviceCount());
+  Serial.println(" sensor(s)");
+}
+
+void loop() {
+  // Ask the sensor to measure the temperature
+  sensors.requestTemperatures();
+
+  // Read the result
+  float tempC = sensors.getTempCByIndex(0);
+
+  // Print it to the screen
+  Serial.print("Temperature: ");
+  Serial.print(tempC);
+  Serial.println(" °C");
+
+  // Wait one second before reading again
+  delay(1000);
+}
+```
+
+After uploading, open **Tools → Serial Monitor** and set the baud rate to **9600**. You should see
+the temperature printed every second.
+
+---
+
+## What is the code doing?
+
+Here is what each important line means, in plain English:
+
+| Line | What it means |
+|:-----|:-------------|
+| `#include <OneWire.h>` | Load the library that handles the 1-Wire communication protocol |
+| `#include <DallasTemperature.h>` | Load the library that handles the DS18B20 specifically |
+| `#define ONE_WIRE_BUS 2` | Remember that our sensor's data wire is connected to pin 2 |
+| `sensors.begin()` | Scan the wire and find all connected sensors |
+| `sensors.requestTemperatures()` | Tell all sensors to measure the temperature right now |
+| `sensors.getTempCByIndex(0)` | Read the result from the first sensor (index 0) |
+| `delay(1000)` | Wait 1000 milliseconds (1 second) before looping again |
+
+:::note[Why requestTemperatures() first?]
+The DS18B20 does not constantly measure temperature — it only measures when you ask it to. You
+always call `requestTemperatures()` first to trigger a measurement, then `getTempCByIndex()` to
+read the result. If you skip the first step you will keep reading the same old value.
+:::
+
+---
+
+## Reading in Fahrenheit
+
+Change the last few lines of `loop()`:
+
+```cpp
+float tempC = sensors.getTempCByIndex(0);
+float tempF = DallasTemperature::toFahrenheit(tempC);
+
+Serial.print(tempC);
+Serial.print(" °C  /  ");
+Serial.print(tempF);
+Serial.println(" °F");
+```
+
+---
+
+## Common problems
+
+**The serial monitor shows "Found 0 sensor(s)"**
+: The sensor is not being detected. Check your wiring — the most common cause is the 4.7 kΩ
+  resistor missing or connected to the wrong place.
+
+**The temperature shows −127 °C**
+: That is a special error value meaning the sensor did not respond. Check that the sensor legs are
+  not loose, and that GND and VDD are not swapped.
+
+**The temperature shows 85 °C right away**
+: 85 °C is what the sensor reports fresh out of the box before its first proper measurement. If it
+  stays at 85 °C, make sure `requestTemperatures()` is being called and the wiring is correct.
+
+For more help, see the [Troubleshooting](/Arduino-Temperature-Control-Library/troubleshooting/) page.
+
+---
+
+## What next?
+
+Once you have a temperature reading on screen, here are some things to try:
+
+- **Multiple sensors** — you can connect more than one DS18B20 to the same wire. See the
+  [Advanced guide](/Arduino-Temperature-Control-Library/advanced/#multiple-sensors-on-one-bus).
+- **Control something** — use an `if` statement to turn on an LED or buzzer when the temperature
+  goes above a threshold.
+- **Save power** — the sensor can run from just two wires instead of three. See
+  [Parasitic power mode](/Arduino-Temperature-Control-Library/advanced/#parasitic-power-mode).
+- **Go further** — explore the full [API Reference](/Arduino-Temperature-Control-Library/api/) when
+  you are ready.

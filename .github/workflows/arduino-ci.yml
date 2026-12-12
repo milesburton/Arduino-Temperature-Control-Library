@@ -80,7 +80,8 @@ jobs:
 
       - name: Build and run mock-hardware tests
         run: |
-          CI_CPP=$(ruby -e "puts Gem.find_latest_files('arduino_ci').first.sub('/lib/arduino_ci.rb','/cpp')")
+          GEM_DIR=$(bundle exec ruby -e "puts Gem::Specification.find_by_name('arduino_ci').gem_dir")
+          CI_CPP="$GEM_DIR/cpp"
           g++ -std=c++0x \
               -I test/mock_includes \
               -I "$CI_CPP/arduino" \

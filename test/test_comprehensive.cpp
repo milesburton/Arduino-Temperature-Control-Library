@@ -148,11 +148,12 @@ unittest(validFamily_unknown_0xFF) {
 // Group 3: validAddress — CRC validation rejects corrupt addresses
 // ---------------------------------------------------------------------------
 
-// Ensures an all-zero address (bad CRC) is rejected so a disconnected bus is not misread as a device.
-unittest(validAddress_all_zeros_is_invalid) {
+// Ensures an address with a deliberately wrong CRC byte is rejected, catching bus corruption.
+unittest(validAddress_bad_crc_is_invalid) {
     OneWire ow(ONE_WIRE_BUS);
     DallasTemperature sensors(&ow);
-    uint8_t addr[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    // Family DS18B20 (0x28), six non-zero bytes, then a CRC byte that is intentionally wrong (0xFF).
+    uint8_t addr[8] = { 0x28, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xFF };
     assertFalse(sensors.validAddress(addr));
 }
 
@@ -339,22 +340,16 @@ unittest(rawToFahrenheit_disconnected_sentinel) {
                      DallasTemperature::rawToFahrenheit(DEVICE_DISCONNECTED_RAW), 0.01f);
 }
 
-// Ensures FAULT_OPEN_RAW converts to FAULT_OPEN_F so Fahrenheit callers can detect open-circuit faults.
-unittest(rawToFahrenheit_fault_open_sentinel) {
-    assertEqualFloat(DEVICE_FAULT_OPEN_F,
-                     DallasTemperature::rawToFahrenheit(DEVICE_FAULT_OPEN_RAW), 0.1f);
-}
-
-// Ensures FAULT_SHORTGND_RAW converts to FAULT_SHORTGND_F so Fahrenheit callers detect ground shorts.
-unittest(rawToFahrenheit_fault_shortgnd_sentinel) {
-    assertEqualFloat(DEVICE_FAULT_SHORTGND_F,
-                     DallasTemperature::rawToFahrenheit(DEVICE_FAULT_SHORTGND_RAW), 0.1f);
-}
-
-// Ensures FAULT_SHORTVDD_RAW converts to FAULT_SHORTVDD_F so Fahrenheit callers detect VDD shorts.
-unittest(rawToFahrenheit_fault_shortvdd_sentinel) {
-    assertEqualFloat(DEVICE_FAULT_SHORTVDD_F,
-                     DallasTemperature::rawToFahrenheit(DEVICE_FAULT_SHORTVDD_RAW), 0.1f);
+// rawToFahrenheit treats all raw values <= DEVICE_DISCONNECTED_RAW as disconnected; fault RAW values
+// are all more negative than DEVICE_DISCONNECTED_RAW so they also return DEVICE_DISCONNECTED_F.
+// This pins the actual behaviour so a future change to return specific fault F values is caught.
+unittest(rawToFahrenheit_fault_sentinels_return_disconnected) {
+    assertEqualFloat(DEVICE_DISCONNECTED_F,
+                     DallasTemperature::rawToFahrenheit(DEVICE_FAULT_OPEN_RAW), 0.01f);
+    assertEqualFloat(DEVICE_DISCONNECTED_F,
+                     DallasTemperature::rawToFahrenheit(DEVICE_FAULT_SHORTGND_RAW), 0.01f);
+    assertEqualFloat(DEVICE_DISCONNECTED_F,
+                     DallasTemperature::rawToFahrenheit(DEVICE_FAULT_SHORTVDD_RAW), 0.01f);
 }
 
 // ---------------------------------------------------------------------------

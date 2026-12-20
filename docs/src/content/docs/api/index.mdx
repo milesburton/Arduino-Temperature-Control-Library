@@ -29,7 +29,7 @@ second bus scan later:
 
 ```cpp
 DeviceAddress book[4];
-sensors.begin(book, 4);
+sensors.begin(book[0], 4);
 // book[0..n-1] now hold the addresses of devices found
 ```
 

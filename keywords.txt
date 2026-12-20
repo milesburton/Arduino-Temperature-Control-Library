@@ -9,6 +9,7 @@ DallasTemperature	KEYWORD1
 OneWire	KEYWORD1
 AlarmHandler	KEYWORD1
 DeviceAddress	KEYWORD1
+request_t	KEYWORD1
 
 #######################################
 # Methods and Functions (KEYWORD2)
@@ -25,6 +26,7 @@ getTempF	KEYWORD2
 getTempCByIndex	KEYWORD2
 getTempFByIndex	KEYWORD2
 rawToCelsius	KEYWORD2
+celsiusToRaw	KEYWORD2
 rawToFahrenheit	KEYWORD2
 setWaitForConversion	KEYWORD2
 getWaitForConversion	KEYWORD2
@@ -37,6 +39,7 @@ isConversionComplete	KEYWORD2
 millisToWaitForConversion	KEYWORD2
 isParasitePowerMode	KEYWORD2
 begin	KEYWORD2
+verifyDeviceCount	KEYWORD2
 getDeviceCount	KEYWORD2
 getDS18Count	KEYWORD2
 getAddress	KEYWORD2
@@ -67,7 +70,7 @@ setUserData	KEYWORD2
 setUserDataByIndex	KEYWORD2
 getUserData	KEYWORD2
 getUserDataByIndex	KEYWORD2
-calculateTemperature	KEYWORD2
+blockTillConversionComplete	KEYWORD2
 
 #######################################
 # Constants (LITERAL1)
